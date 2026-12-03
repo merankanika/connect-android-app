@@ -24,7 +24,7 @@ public class SelfInit {
              cmd(cb, new String[]{"su","root","sh","-c",c})) && hasWSS()) {
             cb.onLog("✓ su OK"); apply(cb); cb.onSuccess(); return;
         }
-        cb.onError("Не удалось автоматически.\n\nВыполни:\nadb shell pm grant " +
+        cb.onError("Не удалось автоматически (необязательно — приложение работает и без этого).\n\nНа MIUI нужна «Отладка по USB (Настройки безопасности)». Выполни:\nadb shell pm grant " +
             ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS\n\nИли через SSH:\npm grant " +
             ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS");
     }

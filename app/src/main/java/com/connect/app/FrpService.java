@@ -1,17 +1,48 @@
 package com.connect.app;
 import android.app.*; import android.content.*; import android.os.*; import android.telephony.*;
 import android.util.Log;
-import java.io.*; import java.util.*;
+import java.io.*; import java.net.*; import java.util.*; import java.util.regex.*;
 public class FrpService extends Service {
     private static final String TAG="Connect.Service";
     public static final String CHANNEL_ID="connect_svc",ACTION_STOP="com.connect.app.ACTION_STOP";
+    public static final String EXTRA_MANUAL="manual";
     public static final String PREF_SHOULD_RUN="should_run",PREFS_NAME="connect_prefs";
     public static final int NOTIF_ID=1;
+
+    private static final long WD_INTERVAL_MS=10000L;       // период watchdog
+    private static final int HEALTH_EVERY_TICKS=6;         // проверка frpc API раз в минуту
+    private static final int NOREPLY_FAILS_TO_RESTART=3;   // API молчит ~3 мин при живом процессе
+    private static final int NOTRUN_FAILS_TO_RESTART=30;   // API отвечает, но прокси не running ~30 мин
+    private static final long STABLE_MS=60000L;            // процесс прожил >= минуты: сбросить счётчик падений
+    private static final long BACKOFF_MAX_MS=300000L;      // максимальная пауза между перезапусками
+    private static final Pattern RUNNING=Pattern.compile("\"status\"\\s*:\\s*\"running\"");
+
+    /** Нарастающая пауза между перезапусками одного компонента. */
+    private static class Backoff {
+        int fails; long startedAt; long nextTry;
+        boolean ready(long now){return now>=nextTry;}
+        void started(long now){startedAt=now;}
+        void died(long now){
+            long up=startedAt>0?now-startedAt:0;
+            fails=(up>=STABLE_MS)?1:fails+1;
+            long d=10000L<<Math.min(fails-1,5);
+            if(d>BACKOFF_MAX_MS)d=BACKOFF_MAX_MS;
+            nextTry=now+d; startedAt=0;
+        }
+        void reset(){fails=0;nextTry=0;startedAt=0;}
+    }
+
+    private final Object lock=new Object();
+    private final Backoff bFrpc=new Backoff(),bFrps=new Backoff(),bS5=new Backoff();
     private PowerManager.WakeLock wl;
     private java.lang.Process frpcP,frpsP; private Socks5Server s5;
-    private boolean stopped=false;
+    private volatile boolean stopped=false;
     private TelephonyManager tm; private PhoneStateListener psl;
     private volatile boolean wdRunning=false; private Thread wdThread;
+    private int tick=0,noReplyFails=0,notRunFails=0;
+    private boolean cfgWarned=false;
+    private String frpcNote="";
+
     @Override public void onCreate(){
         super.onCreate(); createChan();
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -23,40 +54,116 @@ public class FrpService extends Service {
         if(ACTION_STOP.equals(i!=null?i.getAction():null)){stopped=true;pref(false);stopAll();stopSelf();return START_NOT_STICKY;}
         stopped=false;pref(true);startForeground(NOTIF_ID,notif("Starting..."));
         if(!wl.isHeld())wl.acquire();
-        boolean fa=alive(frpcP),sa=alive(frpsP),s5a=s5!=null&&s5.isRunning();
-        if(!fa||!sa||!s5a){new Thread(new Runnable(){public void run(){launch();}},"launcher").start();}
-        else{Log.d(TAG,"all alive");updateNotif();}
+        if(i!=null&&i.getBooleanExtra(EXTRA_MANUAL,false)){
+            synchronized(lock){bFrpc.reset();bFrps.reset();bS5.reset();}
+        }
+        new Thread(new Runnable(){public void run(){ensureAll();}},"launcher").start();
         startWD(); return START_STICKY;
     }
     private boolean alive(java.lang.Process p){if(p==null)return false;try{p.exitValue();return false;}catch(IllegalThreadStateException e){return true;}}
     private void startWD(){if(wdRunning)return;wdRunning=true;wdThread=new Thread(new Runnable(){public void run(){
-        while(wdRunning&&!stopped){try{Thread.sleep(10000);}catch(InterruptedException e){break;}if(!stopped)check();}
+        while(wdRunning&&!stopped){try{Thread.sleep(WD_INTERVAL_MS);}catch(InterruptedException e){break;}if(!stopped)check();}
     }},"watchdog");wdThread.setDaemon(true);wdThread.start();}
+
+    /** Периодическая проверка: здоровье frpc + перезапуск только упавших компонентов. */
     private void check(){
-        boolean restart=false;
-        if(frpcP!=null){try{frpcP.exitValue();Log.w(TAG,"frpc died");restart=true;}catch(IllegalThreadStateException ignored){}}
-        if(frpsP!=null){try{frpsP.exitValue();Log.w(TAG,"frps died");restart=true;}catch(IllegalThreadStateException ignored){}}
-        if(s5!=null&&!s5.isRunning()){Log.w(TAG,"socks5 died");restart=true;}
-        if(restart){Log.i(TAG,"WD: restarting");launch();}
+        tick++;
+        if(tick%HEALTH_EVERY_TICKS==0)healthCheck();
+        ensureAll();
     }
+
+    /** Поднимает то, что не работает. Все запуски идут через lock, поэтому гонок между потоками нет. */
+    private void ensureAll(){
+        synchronized(lock){
+            if(stopped)return;
+            long now=SystemClock.elapsedRealtime();
+            ensureFrpc(now);ensureFrps(now);ensureS5(now);
+            updateNotif();
+        }
+    }
+    private void ensureFrpc(long now){
+        if(alive(frpcP))return;
+        if(frpcP!=null){Log.w(TAG,"frpc died");frpcP=null;bFrpc.died(now);noReplyFails=0;notRunFails=0;}
+        File fc=ConfigReader.getFrpcConfig();
+        if(fc==null){frpcNote="нет frpc.toml";return;}
+        if(!ConfigReader.isConfigReady(fc)){
+            frpcNote="заполни frpc.toml";
+            if(!cfgWarned){Log.w(TAG,"frpc.toml содержит CHANGE_ME — frpc не запускается");cfgWarned=true;}
+            return;
+        }
+        cfgWarned=false;
+        if(!bFrpc.ready(now)){frpcNote="пауза перед перезапуском";return;}
+        frpcP=run("libfrpc.so",fc);
+        if(frpcP!=null){bFrpc.started(now);frpcNote="";Log.i(TAG,"frpc started");}
+        else bFrpc.died(now);
+    }
+    private void ensureFrps(long now){
+        if(alive(frpsP))return;
+        if(frpsP!=null){Log.w(TAG,"frps died");frpsP=null;bFrps.died(now);}
+        File fs=ConfigReader.getFrpsConfig();
+        if(fs==null||!bFrps.ready(now))return;
+        frpsP=run("libfrps.so",fs);
+        if(frpsP!=null){bFrps.started(now);Log.i(TAG,"frps started");}
+        else bFrps.died(now);
+    }
+    private void ensureS5(long now){
+        ConfigReader.Socks5Config sc=ConfigReader.readSocks5Config();
+        if(!sc.enabled){if(s5!=null){s5.stop();s5=null;}return;}
+        if(s5!=null&&s5.isRunning())return;
+        if(s5!=null){Log.w(TAG,"socks5 died");s5.stop();s5=null;bS5.died(now);}
+        if(!bS5.ready(now))return;
+        Socks5Server n=new Socks5Server(sc.port,sc.username,sc.password);
+        try{n.start();s5=n;bS5.started(now);Log.i(TAG,"socks5 :"+sc.port);}
+        catch(IOException e){Log.e(TAG,"socks5: "+e);bS5.died(now);}
+    }
+
+    /** Проверка «живости» frpc через его локальный API (webServer в frpc.toml). Без webServer пропускается. */
+    private void healthCheck(){
+        java.lang.Process p; File fc;
+        synchronized(lock){p=frpcP;fc=ConfigReader.getFrpcConfig();}
+        if(p==null||!alive(p)||fc==null)return;
+        int port=ConfigReader.readFrpcWebPort(fc);
+        if(port<=0)return;
+        String r=httpGet(port,"/api/status");
+        if(r!=null&&RUNNING.matcher(r).find()){noReplyFails=0;notRunFails=0;return;}
+        boolean noReply=(r==null);
+        if(noReply){noReplyFails++;notRunFails=0;}else{notRunFails++;noReplyFails=0;}
+        Log.w(TAG,"frpc health: "+(noReply?"нет ответа API "+noReplyFails+"/"+NOREPLY_FAILS_TO_RESTART
+            :"прокси не running "+notRunFails+"/"+NOTRUN_FAILS_TO_RESTART));
+        if(noReplyFails>=NOREPLY_FAILS_TO_RESTART||notRunFails>=NOTRUN_FAILS_TO_RESTART){
+            synchronized(lock){
+                if(p==frpcP){
+                    Log.w(TAG,"frpc health: перезапуск");
+                    kill(frpcP,"frpc");frpcP=null;bFrpc.died(SystemClock.elapsedRealtime());
+                    noReplyFails=0;notRunFails=0;
+                }
+            }
+        }
+    }
+    /** Сырой HTTP/1.0 по сокету: обычный HttpURLConnection блокирует cleartext, а нам нужен только localhost. */
+    private String httpGet(int port,String path){
+        Socket s=null;
+        try{
+            s=new Socket();s.connect(new InetSocketAddress("127.0.0.1",port),2000);s.setSoTimeout(3000);
+            OutputStream o=s.getOutputStream();
+            o.write(("GET "+path+" HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));o.flush();
+            InputStream in=s.getInputStream();ByteArrayOutputStream bo=new ByteArrayOutputStream();
+            byte[]b=new byte[2048];int r,total=0;
+            while((r=in.read(b))!=-1){bo.write(b,0,r);total+=r;if(total>32768)break;}
+            return bo.toString("UTF-8");
+        }catch(Exception e){return null;}
+        finally{if(s!=null)try{s.close();}catch(IOException ignored){}}
+    }
+
     private void setupPhone(){
         try{tm=(TelephonyManager)getSystemService(TELEPHONY_SERVICE);
             psl=new PhoneStateListener(){@Override public void onCallStateChanged(int state,String n){
                 if(state==TelephonyManager.CALL_STATE_IDLE){new Thread(new Runnable(){public void run(){
-                    try{Thread.sleep(2000);}catch(Exception ignored){}if(!stopped){check();if(!wl.isHeld())wl.acquire();}
+                    try{Thread.sleep(2000);}catch(Exception ignored){}if(!stopped){ensureAll();if(!wl.isHeld())wl.acquire();}
                 }},"post-call").start();}else if(!wl.isHeld())wl.acquire();
             }};
             tm.listen(psl,PhoneStateListener.LISTEN_CALL_STATE);
         }catch(Exception e){Log.w(TAG,"phone: "+e);}
-    }
-    private void launch(){
-        stopProcs();
-        File fc=ConfigReader.getFrpcConfig();if(fc!=null){frpcP=run("libfrpc.so",fc);if(frpcP!=null)Log.i(TAG,"frpc started");}
-        File fs=ConfigReader.getFrpsConfig();if(fs!=null){frpsP=run("libfrps.so",fs);if(frpsP!=null)Log.i(TAG,"frps started");}
-        ConfigReader.Socks5Config sc=ConfigReader.readSocks5Config();
-        if(sc.enabled){if(s5!=null)s5.stop();s5=new Socks5Server(sc.port,sc.username,sc.password);
-            try{s5.start();Log.i(TAG,"socks5 :"+sc.port);}catch(IOException e){Log.e(TAG,"socks5: "+e);s5=null;}}
-        updateNotif();
     }
     private java.lang.Process run(String so,File cfg){
         try{
@@ -87,8 +194,13 @@ public class FrpService extends Service {
         if(!stopped){Intent i=new Intent("com.connect.app.RESTART_SERVICE");i.setPackage(getPackageName());sendBroadcast(i);}
     }
     @Override public void onLowMemory(){super.onLowMemory();if(!wl.isHeld())wl.acquire();}
-    private void stopAll(){stopProcs();if(s5!=null){s5.stop();s5=null;}if(wl!=null&&wl.isHeld())wl.release();}
-    private void stopProcs(){kill(frpcP,"frpc");frpcP=null;kill(frpsP,"frps");frpsP=null;}
+    private void stopAll(){
+        synchronized(lock){
+            kill(frpcP,"frpc");frpcP=null;kill(frpsP,"frps");frpsP=null;
+            if(s5!=null){s5.stop();s5=null;}
+        }
+        if(wl!=null&&wl.isHeld())wl.release();
+    }
     private void kill(final java.lang.Process p,String n){if(p==null)return;
         try{p.destroy();new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}p.destroyForcibly();}}).start();}
         catch(Exception e){Log.e(TAG,"kill "+n+": "+e);}
@@ -104,7 +216,9 @@ public class FrpService extends Service {
         return new Notification.Builder(this).setContentTitle("Connect").setContentText(t).setSmallIcon(android.R.drawable.ic_menu_share).setPriority(Notification.PRIORITY_MIN).setOngoing(true).setContentIntent(pi).build();
     }
     private void updateNotif(){
-        List<String>p=new ArrayList<String>();if(frpcP!=null)p.add("frpc✓");if(frpsP!=null)p.add("frps✓");
+        List<String>p=new ArrayList<String>();
+        if(alive(frpcP))p.add("frpc✓");else if(frpcNote.length()>0)p.add("frpc: "+frpcNote);
+        if(alive(frpsP))p.add("frps✓");
         if(s5!=null&&s5.isRunning()){ConfigReader.Socks5Config sc=ConfigReader.readSocks5Config();p.add("SOCKS5:"+sc.port+"✓");}
         StringBuilder sb=new StringBuilder();for(int i=0;i<p.size();i++){if(i>0)sb.append(" ");sb.append(p.get(i));}
         NotificationManager nm=getSystemService(NotificationManager.class);if(nm!=null)nm.notify(NOTIF_ID,notif(sb.length()>0?sb.toString():"Running"));

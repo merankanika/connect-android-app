@@ -15,19 +15,65 @@ public class ConfigReader {
             File dir = getConfigDir();
             File socks5 = new File(dir, "socks5.conf");
             if (!socks5.exists()) writeFile(socks5,
-                "port=1080\nenabled=true\n");
+                "# SOCKS5-прокси. Слушает на всех интерфейсах, поэтому без пароля\n" +
+                "# через frp-туннель им сможет пользоваться кто угодно.\n" +
+                "port=1080\nenabled=true\nusername=connect\npassword=" + randomPassword(12) + "\n");
             File sshd = new File(dir, "sshd.conf");
             if (!sshd.exists()) writeFile(sshd,
-                "port=8022\nusername=connect\npassword=Myconnect\nshell=/system/bin/sh\nenabled=true\n");
-            File hint = new File(dir, "frpc.toml.example");
-            if (!hint.exists()) writeFile(hint,
-                "serverAddr = \"your.server.com\"\nserverPort = 7000\n" +
-                "auth.method = \"token\"\nauth.token = \"yourtoken\"\n\n" +
+                "# SSH/SFTP-сервер. Пароль создан случайно при первом запуске, можно заменить.\n" +
+                "port=8022\nusername=connect\npassword=" + randomPassword(12) +
+                "\nshell=/system/bin/sh\nenabled=true\n");
+            if (getFrpcConfig() == null) writeFile(new File(dir, "frpc.toml"),
+                "# Конфиг frpc (TOML). Замени CHANGE_ME на свои значения и нажми START.\n" +
+                "# Пока в файле есть CHANGE_ME, frpc не запускается (SOCKS5 и SSH работают отдельно).\n" +
+                "serverAddr = \"CHANGE_ME\"\nserverPort = 7000\n" +
+                "auth.method = \"token\"\nauth.token = \"CHANGE_ME\"\n" +
+                "loginFailExit = false\n\n" +
+                "# Локальный API только для проверки состояния туннеля (доступен лишь с самого телефона)\n" +
+                "webServer.addr = \"127.0.0.1\"\nwebServer.port = 7400\n\n" +
                 "[[proxies]]\nname = \"phone-ssh\"\ntype = \"tcp\"\n" +
                 "localIP = \"127.0.0.1\"\nlocalPort = 8022\nremotePort = 21822\n\n" +
                 "[[proxies]]\nname = \"phone-socks5\"\ntype = \"tcp\"\n" +
                 "localIP = \"127.0.0.1\"\nlocalPort = 1080\nremotePort = 21824\n");
         } catch (Exception e) { Log.e(TAG, "ensureDefaultConfigs: " + e); }
+    }
+    private static String randomPassword(int n) {
+        String a = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        java.security.SecureRandom r = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append(a.charAt(r.nextInt(a.length())));
+        return sb.toString();
+    }
+    /** false, если в конфиге (вне комментариев) остались заглушки CHANGE_ME. */
+    public static boolean isConfigReady(File f) {
+        try {
+            BufferedReader br = new BufferedReader(new FileReader(f));
+            String line;
+            try {
+                while ((line = br.readLine()) != null) {
+                    String t = line.trim();
+                    if (t.startsWith("#") || t.startsWith(";")) continue;
+                    if (t.toUpperCase().contains("CHANGE_ME")) return false;
+                }
+            } finally { br.close(); }
+            return true;
+        } catch (Exception e) { Log.e(TAG, "isConfigReady: " + e); return true; }
+    }
+    /** Порт локального API frpc (webServer.port / admin_port) или -1, если не задан. */
+    public static int readFrpcWebPort(File f) {
+        try {
+            java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+                "^\\s*(webServer\\.port|admin_port)\\s*=\\s*(\\d+)");
+            BufferedReader br = new BufferedReader(new FileReader(f));
+            String line;
+            try {
+                while ((line = br.readLine()) != null) {
+                    java.util.regex.Matcher m = p.matcher(line);
+                    if (m.find()) return Integer.parseInt(m.group(2));
+                }
+            } finally { br.close(); }
+        } catch (Exception e) { Log.e(TAG, "readFrpcWebPort: " + e); }
+        return -1;
     }
     private static void writeFile(File f, String s) throws IOException {
         FileWriter fw = new FileWriter(f); fw.write(s); fw.close();

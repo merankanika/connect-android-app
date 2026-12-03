@@ -33,7 +33,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();try{updateUI();}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v22 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v23 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -46,7 +46,7 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         AdbInitManager aim=new AdbInitManager(this);
         if(aim.isInitialized()){tvInitStatus.setText("✓ Инициализировано");tvInitStatus.setTextColor(0xFF1DB954);log("✓ WRITE_SECURE_SETTINGS: OK");}
-        else{tvInitStatus.setText("○ Требуется инициализация");tvInitStatus.setTextColor(0xFFFF8C00);log("⚠ Нажми ⚡ INIT");}
+        else{tvInitStatus.setText("○ ADB-автоактивация не настроена");tvInitStatus.setTextColor(0xFF9E9E9E);log("○ ⚡ INIT необязателен: туннель, SOCKS5 и SSH работают и без него");}
         try{String en=Settings.Secure.getString(getContentResolver(),Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             if(en!=null&&en.contains(getPackageName()))log("✓ Спец. возможности: активны");
             else{log("⚠ Спец. возможности: не включены");log("  Настройки → Спец. возможности → Connect → ВКЛ");}
@@ -54,7 +54,9 @@ public class MainActivity extends Activity {
         miuiHint();
     }
     private void showCfg(){
-        try{File fc=ConfigReader.getFrpcConfig();if(fc!=null)log("✓ frpc: "+fc.getName());else log("  frpc.toml не найден");
+        try{File fc=ConfigReader.getFrpcConfig();if(fc==null)log("  frpc.toml не найден");
+            else if(!ConfigReader.isConfigReady(fc))log("⚠ "+fc.getName()+": замени CHANGE_ME на свой сервер и токен ("+fc.getParent()+")");
+            else log("✓ frpc: "+fc.getName());
             SshdService.SshdConfig sc=SshdService.readConfig();if(sc.enabled)log("✓ SSH: порт "+sc.port+" | "+sc.username);
             ConfigReader.Socks5Config s5=ConfigReader.readSocks5Config();if(s5.enabled)log("✓ SOCKS5: порт "+s5.port);
         }catch(Exception ignored){}
@@ -100,7 +102,7 @@ public class MainActivity extends Activity {
     private void safeStart(){if(!hasPerm()){reqPerm();return;}doStart();}
     private void safeStop(){try{doStop();}catch(Exception e){Log.e(TAG,e.getMessage());}}
     private void doStart(){
-        log("Запуск FRP..."); Intent s=new Intent(this,FrpService.class);
+        log("Запуск FRP..."); Intent s=new Intent(this,FrpService.class);s.putExtra(FrpService.EXTRA_MANUAL,true);
         if(Build.VERSION.SDK_INT>=26)startForegroundService(s);else startService(s);
         WatchdogReceiver.scheduleAlarm(this);
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){updateUI();}},500);
