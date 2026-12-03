@@ -11,6 +11,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -92,3 +94,14 @@ jobs:
           name: Connect-apk
           path: build/Connect.apk
           retention-days: 90
+
+      - name: Backup release (tag + signed APK)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="backup-$(date -u +%Y%m%d-%H%M)-r${{ github.run_number }}"
+          gh release create "$TAG" build/Connect.apk \
+              --target "${{ github.sha }}" \
+              --title "Backup $TAG" \
+              --notes "Автобэкап: коммит ${{ github.sha }}" \
+              --prerelease
