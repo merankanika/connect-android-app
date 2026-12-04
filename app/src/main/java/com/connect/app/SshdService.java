@@ -11,7 +11,7 @@ public class SshdService extends Service {
             userStopped=true; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,false).apply();
             kill(); stopSelf(); return START_NOT_STICKY;
         }
-        userStopped=false; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,true).apply();
+        userStopped=false; keyRetried=false; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,true).apply();
         startForeground(2,notif("SSH starting..."));
         if(sshdProcess!=null){try{sshdProcess.exitValue();}catch(IllegalThreadStateException e){Log.d(TAG,"sshd alive, skip");return START_STICKY;}}
         new Thread(new Runnable(){public void run(){launch();}},"sshd-launcher").start();
@@ -26,7 +26,7 @@ public class SshdService extends Service {
             if(so==null){Log.e(TAG,"no libsshd.so");return;}
             so.setExecutable(true,false);
             File key=new File(getFilesDir(),"ssh_host_key");
-            if(!key.exists()) genKey(key);
+            if(!key.exists()||key.length()==0) genKey(key);
             ProcessBuilder pb=new ProcessBuilder(so.getAbsolutePath(),
                 "--port",String.valueOf(cfg.port),"--shell",cfg.shell,
                 "--keyfile",key.getAbsolutePath(),"--sftp",cfg.username+":"+cfg.password);
@@ -34,7 +34,7 @@ public class SshdService extends Service {
             sshdProcess=pb.start();
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
-            drain(sshdProcess);
+            drain(sshdProcess,key);
         }catch(IOException e){Log.e(TAG,"launch: "+e);}
     }
     private File extract(String n){
@@ -50,14 +50,17 @@ public class SshdService extends Service {
             fo.close();is.close();z.close();o.setExecutable(true,false);return o;
         }catch(Exception e){Log.e(TAG,"extract: "+e);return null;}
     }
+    /** PKCS#8 -> PKCS#1: правильный обход TLV (тег и длина читаются раздельно на каждом шаге). */
     private void genKey(File f){
         try{
             KeyPairGenerator kpg=KeyPairGenerator.getInstance("RSA");kpg.initialize(2048);
             KeyPair kp=kpg.generateKeyPair();byte[]pkcs8=kp.getPrivate().getEncoded();
-            // Strip PKCS#8 wrapper to get PKCS#1
-            int pos=1+lenB(pkcs8,1)+1+(pkcs8[1+lenB(pkcs8,1)]&0xFF)+1+lenS(pkcs8,1+lenB(pkcs8,1)+1+(pkcs8[1+lenB(pkcs8,1)]&0xFF));
-            pos++; int kl=lenS(pkcs8,pos); pos+=lenB(pkcs8,pos);
-            byte[]pkcs1=new byte[kl]; System.arraycopy(pkcs8,pos,pkcs1,0,kl);
+            int p=0;
+            int[] outer=tlv(pkcs8,p); p+=outer[0];                 // SEQUENCE PrivateKeyInfo
+            int[] ver=tlv(pkcs8,p);   p+=ver[0]+ver[1];             // INTEGER version
+            int[] alg=tlv(pkcs8,p);   p+=alg[0]+alg[1];             // SEQUENCE AlgorithmIdentifier
+            int[] oct=tlv(pkcs8,p);   p+=oct[0];                    // OCTET STRING, содержимое - готовый PKCS#1
+            byte[]pkcs1=new byte[oct[1]]; System.arraycopy(pkcs8,p,pkcs1,0,oct[1]);
             java.io.FileWriter fw=new java.io.FileWriter(f);
             fw.write("-----BEGIN RSA PRIVATE KEY-----\n");
             String b64=android.util.Base64.encodeToString(pkcs1,android.util.Base64.NO_WRAP);
@@ -66,12 +69,36 @@ public class SshdService extends Service {
             Log.i(TAG,"RSA key generated");
         }catch(Exception e){Log.e(TAG,"genKey: "+e);}
     }
-    private int lenS(byte[]d,int p){int b=d[p]&0xFF;if(b<0x80)return b;int n=b&0x7F,l=0;for(int i=0;i<n;i++)l=(l<<8)|(d[p+1+i]&0xFF);return l;}
-    private int lenB(byte[]d,int p){int b=d[p]&0xFF;if(b<0x80)return 1;return 1+(b&0x7F);}
-    private void drain(final java.lang.Process p){Thread t=new Thread(new Runnable(){public void run(){
-        try{BufferedReader br=new BufferedReader(new InputStreamReader(p.getInputStream()));
-            String l;while((l=br.readLine())!=null)Log.d(TAG,"[sshd] "+l);}catch(IOException ignored){}}
-    },"sshd-drain");t.setDaemon(true);t.start();}
+    /** Читает один TLV-элемент DER начиная с байта ТЕГА. Возвращает {длина заголовка (тег+длина), длина содержимого}. */
+    private int[] tlv(byte[]d,int p){
+        int headerLen=1;
+        int b=d[p+1]&0xFF;
+        int contentLen;
+        if(b<0x80){contentLen=b;headerLen+=1;}
+        else{int n=b&0x7F;contentLen=0;for(int i=0;i<n;i++)contentLen=(contentLen<<8)|(d[p+2+i]&0xFF);headerLen+=1+n;}
+        return new int[]{headerLen,contentLen};
+    }
+    private volatile boolean keyRetried=false;
+    /** Читает вывод sshd-lite; если ключ оказался битым (старая версия/сбой), перегенерирует его один раз и перезапускает. */
+    private void drain(final java.lang.Process p,final File key){Thread t=new Thread(new Runnable(){public void run(){
+        try{
+            BufferedReader br=new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String l;
+            while((l=br.readLine())!=null){
+                Log.d(TAG,"[sshd] "+l);
+                if(!keyRetried&&l.contains("failed to parse private key")){
+                    keyRetried=true;
+                    Log.w(TAG,"host key невалиден, перегенерирую и перезапускаю sshd-lite");
+                    key.delete();
+                    new Thread(new Runnable(){public void run(){
+                        try{Thread.sleep(500);}catch(InterruptedException ignored){}
+                        launch();
+                    }},"sshd-key-retry").start();
+                    return;
+                }
+            }
+        }catch(IOException ignored){}
+    }},"sshd-drain");t.setDaemon(true);t.start();}
     private void kill(){
         if(sshdProcess==null)return;
         try{sshdProcess.destroy();final java.lang.Process p=sshdProcess;
