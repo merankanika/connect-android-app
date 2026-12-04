@@ -33,7 +33,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();try{updateUI();}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v24 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v25 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);

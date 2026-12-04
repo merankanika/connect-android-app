@@ -49,6 +49,7 @@ public class FrpService extends Service {
         wl=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Connect:WL");
         wl.setReferenceCounted(false);
         setupPhone();
+        NetInfo.writeLocal(this); NetInfo.fetchPublicIpAsync();
     }
     @Override public int onStartCommand(Intent i,int f,int id){
         if(ACTION_STOP.equals(i!=null?i.getAction():null)){stopped=true;pref(false);stopAll();stopSelf();return START_NOT_STICKY;}
@@ -68,7 +69,7 @@ public class FrpService extends Service {
     /** Периодическая проверка: здоровье frpc + перезапуск только упавших компонентов. */
     private void check(){
         tick++;
-        if(tick%HEALTH_EVERY_TICKS==0)healthCheck();
+        if(tick%HEALTH_EVERY_TICKS==0){healthCheck();NetInfo.writeLocal(this);}
         ensureAll();
     }
 

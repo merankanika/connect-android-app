@@ -27,10 +27,15 @@ public class SshdService extends Service {
             so.setExecutable(true,false);
             File key=new File(getFilesDir(),"ssh_host_key");
             if(!key.exists()||key.length()==0) genKey(key);
+            File bbBin=BusyboxSetup.ensureInstalled(this);
             ProcessBuilder pb=new ProcessBuilder(so.getAbsolutePath(),
                 "--port",String.valueOf(cfg.port),"--shell",cfg.shell,
                 "--keyfile",key.getAbsolutePath(),"--sftp",cfg.username+":"+cfg.password);
             pb.redirectErrorStream(true); pb.directory(getFilesDir());
+            // busybox (ls/grep/awk/nc/...) доступен в шелле по короткому имени, без полного пути.
+            // Если libsshd.so передаёт своё окружение дочернему шеллу - PATH подхватится само.
+            String oldPath=System.getenv("PATH");
+            pb.environment().put("PATH", bbBin.getAbsolutePath()+(oldPath!=null?":"+oldPath:":/system/bin:/system/xbin"));
             sshdProcess=pb.start();
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
