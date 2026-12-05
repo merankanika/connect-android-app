@@ -99,9 +99,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="backup-$(date -u +%Y%m%d-%H%M)-r${{ github.run_number }}"
+          VER=$(grep -oP 'Connect v\K[0-9A-Za-z.]+' app/src/main/java/com/connect/app/MainActivity.java | head -1)
+          TAG="v${VER:-build-${{ github.run_number }}}"
+          # если тег уже существует (повторный билд без бампа версии) - делаем уникальным
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${{ github.run_number }}"; fi
           gh release create "$TAG" build/Connect.apk \
               --target "${{ github.sha }}" \
-              --title "Backup $TAG" \
+              --title "Connect $TAG" \
               --notes "Автобэкап: коммит ${{ github.sha }}" \
               --prerelease

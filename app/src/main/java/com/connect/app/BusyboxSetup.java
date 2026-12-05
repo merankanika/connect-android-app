@@ -8,39 +8,63 @@ public class BusyboxSetup {
     private static final String TAG = "Connect.Busybox";
     // Бампается при любом изменении логики ниже - тогда провижининг переезжает на новую версию
     // даже для уже установленного приложения, а не остаётся с устаревшим содержимым навсегда.
-    private static final String SETUP_VERSION = "3";
+    private static final String SETUP_VERSION = "4";
 
     /** Путь к папке с applet-симлинками busybox и нашими скриптами, уже готовой для добавления в PATH. */
     public static File ensureInstalled(Context ctx) {
         File bin = new File(ctx.getFilesDir(), "bin");
         File marker = new File(bin, ".installed");
+        if (marker.exists() && SETUP_VERSION.equals(readFirstLine(marker))) return bin;
+        Log.i(TAG, "ensureInstalled: начинаю установку (bin=" + bin + ")");
+        bin.mkdirs();
+        boolean busyboxOk = installBusybox(ctx, bin);
+        // myip/sysinfo - чистый Java-код, не зависит от busybox: пишем их независимо,
+        // чтобы неудача с applet'ами не лишала нас хотя бы этих двух команд.
+        boolean scriptsOk = false;
+        try { writeScripts(bin); scriptsOk = true; }
+        catch (Exception e) { Log.e(TAG, "writeScripts: " + e); }
+        Log.i(TAG, "ensureInstalled: busybox=" + busyboxOk + " myip/sysinfo=" + scriptsOk);
+        if (busyboxOk && scriptsOk) {
+            try { FileWriter fw = new FileWriter(marker); fw.write(SETUP_VERSION + "\n"); fw.close(); }
+            catch (Exception e) { Log.e(TAG, "marker write: " + e); }
+        } // иначе маркер НЕ пишем - следующий запуск повторит попытку
+        return bin;
+    }
+
+    private static boolean installBusybox(Context ctx, File bin) {
         try {
-            if (marker.exists() && SETUP_VERSION.equals(readFirstLine(marker))) return bin;
             File so = new File(ctx.getApplicationInfo().nativeLibraryDir, "libbusybox.so");
-            if (!so.exists()) { Log.w(TAG, "libbusybox.so не найден"); return bin; }
+            if (!so.exists()) { Log.w(TAG, "libbusybox.so не найден в " + so); return false; }
             so.setExecutable(true, false);
-            bin.mkdirs();
             // Явного DIR-аргумента у некоторых сборок busybox --install капризно обрабатывается
-            // (часть applet'ов пытается лезть в системные /bin,/sbin). Надёжный способ -
+            // (часть applet'ов пытается лезть в системные /bin,/sbin). Пробуем надёжный способ -
             // выполнить установку с рабочей директорией = bin и без аргумента DIR: тогда
             // busybox кладёт симлинки прямо в cwd, что мы и контролируем через pb.directory().
             ProcessBuilder pb = new ProcessBuilder(so.getAbsolutePath(), "--install", "-s");
             pb.directory(bin);
             pb.redirectErrorStream(true);
-            pb.redirectOutput(new File("/dev/null"));
-            Process p = pb.start();
-            p.waitFor();
+            final Process p = pb.start();
+            final StringBuilder out = new StringBuilder();
+            Thread drain = new Thread(new Runnable() { public void run() {
+                try {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                    String l; while ((l = br.readLine()) != null) out.append(l).append('\n');
+                } catch (IOException ignored) {}
+            }}, "bb-install-drain");
+            drain.start();
+            int exit = p.waitFor();
+            drain.join(3000);
+            if (out.length() > 0) Log.i(TAG, "busybox --install вывод:\n" + out);
+            Log.i(TAG, "busybox --install exit=" + exit);
             File link = new File(bin, "busybox");
             if (!link.exists()) {
                 try { java.nio.file.Files.createSymbolicLink(link.toPath(), so.toPath()); }
                 catch (Exception e) { copy(so, link); link.setExecutable(true, false); }
             }
-            writeScripts(bin);
             boolean ok = new File(bin, "ls").exists() || new File(bin, "grep").exists();
             Log.i(TAG, "busybox applets " + (ok ? "установлены" : "НЕ установлены (нет ls/grep)") + " в " + bin);
-            FileWriter fw = new FileWriter(marker); fw.write(SETUP_VERSION + "\n"); fw.close();
-        } catch (Exception e) { Log.e(TAG, "ensureInstalled: " + e); }
-        return bin;
+            return ok;
+        } catch (Exception e) { Log.e(TAG, "installBusybox: " + e); return false; }
     }
 
     /**
