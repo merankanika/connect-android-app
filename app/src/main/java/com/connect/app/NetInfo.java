@@ -1,6 +1,9 @@
 package com.connect.app;
 import android.content.Context;
 import android.net.*;
+import android.net.wifi.WifiManager;
+import android.net.wifi.WifiInfo;
+import android.telephony.TelephonyManager;
 import android.util.Log;
 import java.io.*;
 import java.net.*;
@@ -39,11 +42,33 @@ public class NetInfo {
                         sb.append(iface != null ? iface : "?").append(" (").append(type).append("): ")
                           .append(a.getHostAddress()).append("/").append(la.getPrefixLength()).append("\n");
                     }
+                    if ("WIFI".equals(type)) appendWifi(ctx, sb);
+                    else if ("MOBILE".equals(type)) appendOperator(ctx, sb);
                 }
             }
             File f = new File(ConfigReader.getConfigDir(), "network.txt");
             FileWriter fw = new FileWriter(f); fw.write(sb.toString()); fw.close();
         } catch (Exception e) { Log.e(TAG, "writeLocal: " + e); }
+    }
+
+    /** SSID без ACCESS_FINE_LOCATION почти всегда будет "<unknown ssid>" - это ограничение Android, не баг. */
+    private static void appendWifi(Context ctx, StringBuilder sb) {
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            WifiInfo wi = wm.getConnectionInfo();
+            if (wi == null) return;
+            String ssid = wi.getSSID();
+            if (ssid != null) sb.append("  SSID: ").append(ssid.replace("\"", "")).append("\n");
+        } catch (Exception e) { Log.w(TAG, "appendWifi: " + e); }
+    }
+    private static void appendOperator(Context ctx, StringBuilder sb) {
+        try {
+            TelephonyManager tm = (TelephonyManager) ctx.getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return;
+            String op = tm.getNetworkOperatorName();
+            if (op != null && op.length() > 0) sb.append("  Оператор: ").append(op).append("\n");
+        } catch (Exception e) { Log.w(TAG, "appendOperator: " + e); }
     }
 
     /** Публичный IP (как видит его интернет) - раз в вызов, не чаще. Дописывается в тот же файл. */
