@@ -71,21 +71,24 @@ public class NetInfo {
         } catch (Exception e) { Log.w(TAG, "appendOperator: " + e); }
     }
 
-    /** Публичный IP (как видит его интернет) - раз в вызов, не чаще. Дописывается в тот же файл. */
-    public static void fetchPublicIpAsync() {
-        new Thread(new Runnable() { public void run() {
-            HttpURLConnection c = null;
-            try {
-                c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
-                c.setConnectTimeout(4000); c.setReadTimeout(4000);
-                BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()));
-                String ip = br.readLine(); br.close();
-                if (ip != null && ip.trim().length() > 0) {
-                    File f = new File(ConfigReader.getConfigDir(), "network.txt");
-                    FileWriter fw = new FileWriter(f, true); fw.write("public: " + ip.trim() + "\n"); fw.close();
-                }
-            } catch (Exception e) { Log.w(TAG, "fetchPublicIp: " + e); }
-            finally { if (c != null) c.disconnect(); }
-        }}, "pubip").start();
+    /**
+     * Публичный IP - реальный сетевой запрос. СИНХРОННЫЙ: вызывать только из фонового потока
+     * (watchdog, разовая инициализация, refresh-watcher), никогда из главного потока.
+     * Вызывается по таймеру раз в час и по требованию (команда myip) - не чаще, чтобы не тратить
+     * трафик в тарифицируемых мобильных сетях.
+     */
+    public static void fetchPublicIp() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
+            c.setConnectTimeout(4000); c.setReadTimeout(4000);
+            BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()));
+            String ip = br.readLine(); br.close();
+            if (ip != null && ip.trim().length() > 0) {
+                File f = new File(ConfigReader.getConfigDir(), "network.txt");
+                FileWriter fw = new FileWriter(f, true); fw.write("public: " + ip.trim() + "\n"); fw.close();
+            }
+        } catch (Exception e) { Log.w(TAG, "fetchPublicIp: " + e); }
+        finally { if (c != null) c.disconnect(); }
     }
 }

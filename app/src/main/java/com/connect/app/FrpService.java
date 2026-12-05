@@ -11,6 +11,8 @@ public class FrpService extends Service {
 
     private static final long WD_INTERVAL_MS=10000L;       // период watchdog
     private static final int HEALTH_EVERY_TICKS=6;         // проверка frpc API раз в минуту
+    private static final int NET_SYSINFO_EVERY_TICKS=360;  // myip/sysinfo по таймеру - резервно, раз в час
+    private static final long REFRESH_POLL_MS=300L;        // как часто проверять файлы-триггеры myip/sysinfo
     private static final int NOREPLY_FAILS_TO_RESTART=3;   // API молчит ~3 мин при живом процессе
     private static final int NOTRUN_FAILS_TO_RESTART=30;   // API отвечает, но прокси не running ~30 мин
     private static final long STABLE_MS=60000L;            // процесс прожил >= минуты: сбросить счётчик падений
@@ -39,6 +41,7 @@ public class FrpService extends Service {
     private volatile boolean stopped=false;
     private TelephonyManager tm; private PhoneStateListener psl;
     private volatile boolean wdRunning=false; private Thread wdThread;
+    private volatile boolean refreshRunning=false; private Thread refreshThread;
     private int tick=0,noReplyFails=0,notRunFails=0;
     private boolean cfgWarned=false;
     private String frpcNote="";
@@ -49,7 +52,32 @@ public class FrpService extends Service {
         wl=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Connect:WL");
         wl.setReferenceCounted(false);
         setupPhone();
-        NetInfo.writeLocal(this); NetInfo.fetchPublicIpAsync(); SysInfo.write(this);
+        startRefreshWatcher();
+        // Выполняется один раз за жизнь процесса (onCreate, а не onStartCommand - тот дёргается
+        // и при простых "ревайвах" уже работающего сервиса): симлинк на конфиги, busybox,
+        // автозапуск startup/-скриптов, первичное наполнение network.txt/sysinfo.txt.
+        new Thread(new Runnable(){public void run(){
+            HomeSetup.ensureSymlink(FrpService.this);
+            File bin=BusyboxSetup.ensureInstalled(FrpService.this);
+            NetInfo.writeLocal(FrpService.this); NetInfo.fetchPublicIp(); SysInfo.write(FrpService.this);
+            HomeSetup.runStartupScripts(FrpService.this,bin);
+        }},"init-once").start();
+    }
+    /** myip/sysinfo по требованию: ждут файл-триггер и обновляют данные немедленно, без лишнего сетевого опроса по таймеру. */
+    private void startRefreshWatcher(){
+        if(refreshRunning)return; refreshRunning=true;
+        refreshThread=new Thread(new Runnable(){public void run(){
+            File dir=ConfigReader.getConfigDir();
+            File mNet=new File(dir,".refresh_myip"), mSys=new File(dir,".refresh_sysinfo");
+            while(refreshRunning){
+                try{
+                    if(mNet.exists()){NetInfo.writeLocal(FrpService.this);NetInfo.fetchPublicIp();mNet.delete();}
+                    if(mSys.exists()){SysInfo.write(FrpService.this);mSys.delete();}
+                    Thread.sleep(REFRESH_POLL_MS);
+                }catch(InterruptedException e){break;}
+                catch(Exception e){Log.e(TAG,"refresh-watcher: "+e);}
+            }
+        }},"refresh-watcher"); refreshThread.setDaemon(true); refreshThread.start();
     }
     @Override public int onStartCommand(Intent i,int f,int id){
         if(ACTION_STOP.equals(i!=null?i.getAction():null)){stopped=true;pref(false);stopAll();stopSelf();return START_NOT_STICKY;}
@@ -69,7 +97,8 @@ public class FrpService extends Service {
     /** Периодическая проверка: здоровье frpc + перезапуск только упавших компонентов. */
     private void check(){
         tick++;
-        if(tick%HEALTH_EVERY_TICKS==0){healthCheck();NetInfo.writeLocal(this);SysInfo.write(this);}
+        if(tick%HEALTH_EVERY_TICKS==0)healthCheck();
+        if(tick%NET_SYSINFO_EVERY_TICKS==0){NetInfo.writeLocal(this);NetInfo.fetchPublicIp();SysInfo.write(this);}
         ensureAll();
     }
 
@@ -190,6 +219,7 @@ public class FrpService extends Service {
     }},"drain-"+n);t.setDaemon(true);t.start();}
     @Override public void onDestroy(){
         super.onDestroy();wdRunning=false;if(wdThread!=null)wdThread.interrupt();
+        refreshRunning=false;if(refreshThread!=null)refreshThread.interrupt();
         try{if(tm!=null&&psl!=null)tm.listen(psl,PhoneStateListener.LISTEN_NONE);}catch(Exception ignored){}
         stopAll();
         if(!stopped){Intent i=new Intent("com.connect.app.RESTART_SERVICE");i.setPackage(getPackageName());sendBroadcast(i);}

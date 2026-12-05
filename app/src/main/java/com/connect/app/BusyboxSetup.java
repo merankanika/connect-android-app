@@ -8,7 +8,7 @@ public class BusyboxSetup {
     private static final String TAG = "Connect.Busybox";
     // Бампается при любом изменении логики ниже - тогда провижининг переезжает на новую версию
     // даже для уже установленного приложения, а не остаётся с устаревшим содержимым навсегда.
-    private static final String SETUP_VERSION = "2";
+    private static final String SETUP_VERSION = "3";
 
     /** Путь к папке с applet-симлинками busybox и нашими скриптами, уже готовой для добавления в PATH. */
     public static File ensureInstalled(Context ctx) {
@@ -43,13 +43,26 @@ public class BusyboxSetup {
         return bin;
     }
 
+    /**
+     * myip и sysinfo не читают кэш вслепую: сначала просят FrpService обновить данные прямо
+     * сейчас (через файл-триггер) и ждут до 3 секунд, лишь потом показывают файл. Если сервис
+     * не запущен - просто покажут то, что есть (не старше часа по фоновому таймеру), без ошибки.
+     * Публичный IP при этом запрашивается не втихую каждую минуту, а по требованию либо раз
+     * в час - бережём трафик на тарифицируемых сетях.
+     */
     private static void writeScripts(File bin) throws IOException {
-        writeScript(new File(bin, "myip"),
-            "#!/system/bin/sh\ncat \"" + ConfigReader.getConfigDir().getAbsolutePath() + "/network.txt\" 2>/dev/null || echo 'network.txt ещё не создан, подожди минуту после старта FRP-сервиса'\n");
-        String sys =
-            "#!/system/bin/sh\ncat \"" + ConfigReader.getConfigDir().getAbsolutePath() + "/sysinfo.txt\" 2>/dev/null || echo 'sysinfo.txt ещё не создан, подожди минуту после старта FRP-сервиса'\n";
+        String cfg = ConfigReader.getConfigDir().getAbsolutePath();
+        writeScript(new File(bin, "myip"), waitAndCat(cfg, ".refresh_myip", "network.txt"));
+        String sys = waitAndCat(cfg, ".refresh_sysinfo", "sysinfo.txt");
         writeScript(new File(bin, "sysinfo"), sys);
         writeScript(new File(bin, "systeminfo"), sys);
+    }
+    private static String waitAndCat(String cfgDir, String trigger, String dataFile) {
+        return "#!/system/bin/sh\n"
+            + ": > \"" + cfgDir + "/" + trigger + "\" 2>/dev/null\n"
+            + "i=0\n"
+            + "while [ -f \"" + cfgDir + "/" + trigger + "\" ] && [ $i -lt 3 ]; do sleep 1; i=$((i+1)); done\n"
+            + "cat \"" + cfgDir + "/" + dataFile + "\" 2>/dev/null || echo 'ещё не создан - подожди немного после старта FRP-сервиса'\n";
     }
     private static void writeScript(File f, String content) throws IOException {
         FileWriter fw = new FileWriter(f); fw.write(content); fw.close();
