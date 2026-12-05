@@ -17,7 +17,7 @@ public class BusyboxSetup {
     private static final String TAG = "Connect.Busybox";
     // Бампается при любом изменении логики ниже - тогда провижининг переезжает на новую версию
     // даже для уже установленного приложения, а не остаётся с устаревшим содержимым навсегда.
-    private static final String SETUP_VERSION = "5";
+    private static final String SETUP_VERSION = "6";
 
     /** Путь к папке bin/ (там лежит profile.sh и - для совместимости - PATH можно указывать на неё). */
     public static File ensureInstalled(Context ctx) {
@@ -59,11 +59,16 @@ public class BusyboxSetup {
         String cfg = ConfigReader.getConfigDir().getAbsolutePath();
         StringBuilder sb = new StringBuilder();
         sb.append("# . bin/profile.sh - выполни один раз после подключения по SSH\n");
-        sb.append("busybox() { \"").append(so).append("\" \"$@\"; }\n");
+        // Эта сборка busybox определяет утилиту СТРОГО по argv[0] (как её вызвали), а не по
+        // первому аргументу - поэтому "libbusybox.so ls" не работает (сам файл обязан называться
+        // так для Android). "exec -a busybox" в подпроцессе подменяет argv[0] на "busybox" без
+        // переименования файла - тогда дальше busybox сам разбирает $1 как имя апплета.
+        sb.append("busybox() { ( exec -a busybox \"").append(so).append("\" \"$@\" ); }\n");
+        sb.append("bb() { busybox \"$@\"; }\n");
         sb.append(waitAndCatFn("myip", cfg, ".refresh_myip", "network.txt"));
         sb.append(waitAndCatFn("sysinfo", cfg, ".refresh_sysinfo", "sysinfo.txt"));
         sb.append("systeminfo() { sysinfo; }\n");
-        sb.append("echo 'busybox, myip, sysinfo, systeminfo готовы'\n");
+        sb.append("echo 'busybox (он же bb), myip, sysinfo, systeminfo готовы'\n");
         File f = new File(bin, "profile.sh");
         FileWriter fw = new FileWriter(f); fw.write(sb.toString()); fw.close();
         // Исполнять этот файл не нужно (он только source'ится), но можно и чуть ослабить
