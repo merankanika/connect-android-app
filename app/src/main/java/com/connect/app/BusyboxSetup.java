@@ -3,103 +3,82 @@ import android.content.Context;
 import android.util.Log;
 import java.io.*;
 
-/** Готовит busybox (ls/grep/awk/nc/...) и наши команды myip/sysinfo для SSH-шелла. */
+/**
+ * Android запрещает исполнять файлы, которые приложение само записало в свою область данных
+ * (/data/data/<pkg>/files) - политика W^X. Поэтому класть симлинк/копию busybox или наши
+ * скрипты в getFilesDir()/bin и запускать их оттуда напрямую НЕ работает (проверено на
+ * устройстве: "inaccessible or not found" / "Permission denied" даже с chmod +x).
+ * Исполняемым остаётся только то, что Android сам распаковал из APK - nativeLibraryDir.
+ * Поэтому вместо исполняемых файлов пишем ОБЫЧНЫЙ текстовый файл profile.sh с shell-функциями:
+ * функция не требует права на исполнение (sourcing только читает текст), а внутри неё мы уже
+ * честно вызываем настоящий исполняемый бинарник из nativeLibraryDir.
+ */
 public class BusyboxSetup {
     private static final String TAG = "Connect.Busybox";
     // Бампается при любом изменении логики ниже - тогда провижининг переезжает на новую версию
     // даже для уже установленного приложения, а не остаётся с устаревшим содержимым навсегда.
-    private static final String SETUP_VERSION = "4";
+    private static final String SETUP_VERSION = "5";
 
-    /** Путь к папке с applet-симлинками busybox и нашими скриптами, уже готовой для добавления в PATH. */
+    /** Путь к папке bin/ (там лежит profile.sh и - для совместимости - PATH можно указывать на неё). */
     public static File ensureInstalled(Context ctx) {
         File bin = new File(ctx.getFilesDir(), "bin");
         File marker = new File(bin, ".installed");
         if (marker.exists() && SETUP_VERSION.equals(readFirstLine(marker))) return bin;
-        Log.i(TAG, "ensureInstalled: начинаю установку (bin=" + bin + ")");
+        Log.i(TAG, "ensureInstalled: пишу profile.sh (bin=" + bin + ")");
         bin.mkdirs();
-        boolean busyboxOk = installBusybox(ctx, bin);
-        // myip/sysinfo - чистый Java-код, не зависит от busybox: пишем их независимо,
-        // чтобы неудача с applet'ами не лишала нас хотя бы этих двух команд.
-        boolean scriptsOk = false;
-        try { writeScripts(bin); scriptsOk = true; }
-        catch (Exception e) { Log.e(TAG, "writeScripts: " + e); }
-        Log.i(TAG, "ensureInstalled: busybox=" + busyboxOk + " myip/sysinfo=" + scriptsOk);
-        if (busyboxOk && scriptsOk) {
+        cleanupBrokenExecutables(bin); // хвосты от старых версий, которые всё равно не исполнялись
+        boolean ok = false;
+        try { writeProfile(ctx, bin); ok = true; }
+        catch (Exception e) { Log.e(TAG, "writeProfile: " + e); }
+        Log.i(TAG, "ensureInstalled: profile.sh=" + ok);
+        if (ok) {
             try { FileWriter fw = new FileWriter(marker); fw.write(SETUP_VERSION + "\n"); fw.close(); }
             catch (Exception e) { Log.e(TAG, "marker write: " + e); }
-        } // иначе маркер НЕ пишем - следующий запуск повторит попытку
+        }
         return bin;
     }
 
-    private static boolean installBusybox(Context ctx, File bin) {
-        try {
-            File so = new File(ctx.getApplicationInfo().nativeLibraryDir, "libbusybox.so");
-            if (!so.exists()) { Log.w(TAG, "libbusybox.so не найден в " + so); return false; }
-            so.setExecutable(true, false);
-            // Явного DIR-аргумента у некоторых сборок busybox --install капризно обрабатывается
-            // (часть applet'ов пытается лезть в системные /bin,/sbin). Пробуем надёжный способ -
-            // выполнить установку с рабочей директорией = bin и без аргумента DIR: тогда
-            // busybox кладёт симлинки прямо в cwd, что мы и контролируем через pb.directory().
-            ProcessBuilder pb = new ProcessBuilder(so.getAbsolutePath(), "--install", "-s");
-            pb.directory(bin);
-            pb.redirectErrorStream(true);
-            final Process p = pb.start();
-            final StringBuilder out = new StringBuilder();
-            Thread drain = new Thread(new Runnable() { public void run() {
-                try {
-                    BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-                    String l; while ((l = br.readLine()) != null) out.append(l).append('\n');
-                } catch (IOException ignored) {}
-            }}, "bb-install-drain");
-            drain.start();
-            int exit = p.waitFor();
-            drain.join(3000);
-            if (out.length() > 0) Log.i(TAG, "busybox --install вывод:\n" + out);
-            Log.i(TAG, "busybox --install exit=" + exit);
-            File link = new File(bin, "busybox");
-            if (!link.exists()) {
-                try { java.nio.file.Files.createSymbolicLink(link.toPath(), so.toPath()); }
-                catch (Exception e) { copy(so, link); link.setExecutable(true, false); }
-            }
-            boolean ok = new File(bin, "ls").exists() || new File(bin, "grep").exists();
-            Log.i(TAG, "busybox applets " + (ok ? "установлены" : "НЕ установлены (нет ls/grep)") + " в " + bin);
-            return ok;
-        } catch (Exception e) { Log.e(TAG, "installBusybox: " + e); return false; }
+    private static void cleanupBrokenExecutables(File bin) {
+        for (String n : new String[]{"busybox", "myip", "sysinfo", "systeminfo"}) {
+            new File(bin, n).delete();
+        }
     }
 
     /**
-     * myip и sysinfo не читают кэш вслепую: сначала просят FrpService обновить данные прямо
-     * сейчас (через файл-триггер) и ждут до 3 секунд, лишь потом показывают файл. Если сервис
-     * не запущен - просто покажут то, что есть (не старше часа по фоновому таймеру), без ошибки.
-     * Публичный IP при этом запрашивается не втихую каждую минуту, а по требованию либо раз
-     * в час - бережём трафик на тарифицируемых сетях.
+     * profile.sh содержит shell-функции (не отдельные исполняемые файлы!):
+     * - busybox() - зовёт настоящий бинарник из nativeLibraryDir (там exec разрешён);
+     * - myip/sysinfo/systeminfo() - просят FrpService обновить данные прямо сейчас (через
+     *   файл-триггер), ждут до 3 секунд и показывают файл. Публичный IP при этом запрашивается
+     *   не втихую каждую минуту, а по требованию либо раз в час - бережём трафик на
+     *   тарифицируемых сетях. Если сервис не запущен - просто покажут то, что есть, без ошибки.
+     * Активируется один раз за сессию: ". bin/profile.sh" (точка - команда sourcing, встроена
+     * в любой POSIX-совместимый шелл, прав на исполнение не требует).
      */
-    private static void writeScripts(File bin) throws IOException {
+    private static void writeProfile(Context ctx, File bin) throws IOException {
+        String so = new File(ctx.getApplicationInfo().nativeLibraryDir, "libbusybox.so").getAbsolutePath();
         String cfg = ConfigReader.getConfigDir().getAbsolutePath();
-        writeScript(new File(bin, "myip"), waitAndCat(cfg, ".refresh_myip", "network.txt"));
-        String sys = waitAndCat(cfg, ".refresh_sysinfo", "sysinfo.txt");
-        writeScript(new File(bin, "sysinfo"), sys);
-        writeScript(new File(bin, "systeminfo"), sys);
+        StringBuilder sb = new StringBuilder();
+        sb.append("# . bin/profile.sh - выполни один раз после подключения по SSH\n");
+        sb.append("busybox() { \"").append(so).append("\" \"$@\"; }\n");
+        sb.append(waitAndCatFn("myip", cfg, ".refresh_myip", "network.txt"));
+        sb.append(waitAndCatFn("sysinfo", cfg, ".refresh_sysinfo", "sysinfo.txt"));
+        sb.append("systeminfo() { sysinfo; }\n");
+        sb.append("echo 'busybox, myip, sysinfo, systeminfo готовы'\n");
+        File f = new File(bin, "profile.sh");
+        FileWriter fw = new FileWriter(f); fw.write(sb.toString()); fw.close();
+        // Исполнять этот файл не нужно (он только source'ится), но можно и чуть ослабить
+        // возможный noexec - на чтение это никак не влияет.
     }
-    private static String waitAndCat(String cfgDir, String trigger, String dataFile) {
-        return "#!/system/bin/sh\n"
-            + ": > \"" + cfgDir + "/" + trigger + "\" 2>/dev/null\n"
-            + "i=0\n"
-            + "while [ -f \"" + cfgDir + "/" + trigger + "\" ] && [ $i -lt 3 ]; do sleep 1; i=$((i+1)); done\n"
-            + "cat \"" + cfgDir + "/" + dataFile + "\" 2>/dev/null || echo 'ещё не создан - подожди немного после старта FRP-сервиса'\n";
-    }
-    private static void writeScript(File f, String content) throws IOException {
-        FileWriter fw = new FileWriter(f); fw.write(content); fw.close();
-        f.setExecutable(true, false);
+    private static String waitAndCatFn(String fnName, String cfgDir, String trigger, String dataFile) {
+        return fnName + "() {\n"
+            + "  : > \"" + cfgDir + "/" + trigger + "\" 2>/dev/null\n"
+            + "  i=0\n"
+            + "  while [ -f \"" + cfgDir + "/" + trigger + "\" ] && [ $i -lt 3 ]; do sleep 1; i=$((i+1)); done\n"
+            + "  cat \"" + cfgDir + "/" + dataFile + "\" 2>/dev/null || echo 'ещё не создан - подожди немного после старта FRP-сервиса'\n"
+            + "}\n";
     }
     private static String readFirstLine(File f) {
         try { BufferedReader br = new BufferedReader(new FileReader(f)); String l = br.readLine(); br.close(); return l; }
         catch (Exception e) { return null; }
-    }
-    private static void copy(File src, File dst) throws Exception {
-        InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst);
-        byte[] b = new byte[8192]; int r;
-        while ((r = in.read(b)) != -1) out.write(b, 0, r);
-        in.close(); out.close(); dst.setExecutable(true, false);
     }
 }

@@ -33,9 +33,17 @@ public class SshdService extends Service {
                 "--keyfile",key.getAbsolutePath(),"--sftp",cfg.username+":"+cfg.password);
             pb.redirectErrorStream(true); pb.directory(getFilesDir());
             // busybox (ls/grep/awk/nc/...) доступен в шелле по короткому имени, без полного пути.
-            // Если libsshd.so передаёт своё окружение дочернему шеллу - PATH подхватится само.
+            // Если libsshd.so передаёт своё окружение дочернему шеллу - подхватится само.
+            // Исполнять файлы из getFilesDir() Android не даёт (см. BusyboxSetup), поэтому
+            // команды busybox/myip/sysinfo - это shell-функции в bin/profile.sh (". bin/profile.sh"),
+            // а не бинарники в PATH. nativeLibraryDir сюда всё же добавляем - он исполняемый,
+            // так что "libbusybox.so <applet>" можно вызвать и напрямую, без обёртки.
             String oldPath=System.getenv("PATH");
-            pb.environment().put("PATH", bbBin.getAbsolutePath()+(oldPath!=null?":"+oldPath:":/system/bin:/system/xbin"));
+            pb.environment().put("PATH", getApplicationInfo().nativeLibraryDir+":"+bbBin.getAbsolutePath()
+                +(oldPath!=null?":"+oldPath:":/system/bin:/system/xbin"));
+            // Если используемый на устройстве /system/bin/sh - это mksh, ENV подхватится сам
+            // при интерактивном запуске; для прочих шеллов остаётся ". bin/profile.sh" вручную.
+            pb.environment().put("ENV", new File(bbBin,"profile.sh").getAbsolutePath());
             sshdProcess=pb.start();
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
