@@ -17,7 +17,7 @@ public class BusyboxSetup {
     private static final String TAG = "Connect.Busybox";
     // Бампается при любом изменении логики ниже - тогда провижининг переезжает на новую версию
     // даже для уже установленного приложения, а не остаётся с устаревшим содержимым навсегда.
-    private static final String SETUP_VERSION = "6";
+    private static final String SETUP_VERSION = "7";
 
     /** Путь к папке bin/ (там лежит profile.sh и - для совместимости - PATH можно указывать на неё). */
     public static File ensureInstalled(Context ctx) {
@@ -55,15 +55,20 @@ public class BusyboxSetup {
      * в любой POSIX-совместимый шелл, прав на исполнение не требует).
      */
     private static void writeProfile(Context ctx, File bin) throws IOException {
-        String so = new File(ctx.getApplicationInfo().nativeLibraryDir, "libbusybox.so").getAbsolutePath();
         String cfg = ConfigReader.getConfigDir().getAbsolutePath();
         StringBuilder sb = new StringBuilder();
         sb.append("# . bin/profile.sh - выполни один раз после подключения по SSH\n");
+        // ВАЖНО: nativeLibraryDir Android иногда переименовывает (новый хеш в пути) даже без
+        // переустановки APK - просто при перезапуске процесса. Поэтому абсолютный путь сюда
+        // НЕ зашиваем (он бы протухал, пока profile.sh не перегенерится по SETUP_VERSION) -
+        // полагаемся на то, что nativeLibraryDir всегда первым стоит в $PATH (его пересчитывает
+        // SshdService при каждом запуске заново), и берём файл по короткому имени через PATH.
+        //
         // Эта сборка busybox определяет утилиту СТРОГО по argv[0] (как её вызвали), а не по
-        // первому аргументу - поэтому "libbusybox.so ls" не работает (сам файл обязан называться
-        // так для Android). "exec -a busybox" в подпроцессе подменяет argv[0] на "busybox" без
-        // переименования файла - тогда дальше busybox сам разбирает $1 как имя апплета.
-        sb.append("busybox() { ( exec -a busybox \"").append(so).append("\" \"$@\" ); }\n");
+        // первому аргументу - поэтому просто "libbusybox.so ls" не работает (сам файл обязан
+        // называться так для Android). "exec -a busybox" в подпроцессе подменяет argv[0] на
+        // "busybox" без переименования файла - тогда busybox сам разбирает $1 как имя апплета.
+        sb.append("busybox() { ( exec -a busybox libbusybox.so \"$@\" ); }\n");
         sb.append("bb() { busybox \"$@\"; }\n");
         sb.append(waitAndCatFn("myip", cfg, ".refresh_myip", "network.txt"));
         sb.append(waitAndCatFn("sysinfo", cfg, ".refresh_sysinfo", "sysinfo.txt"));
