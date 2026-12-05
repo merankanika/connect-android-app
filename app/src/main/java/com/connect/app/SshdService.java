@@ -41,9 +41,8 @@ public class SshdService extends Service {
             String oldPath=System.getenv("PATH");
             pb.environment().put("PATH", getApplicationInfo().nativeLibraryDir+":"+bbBin.getAbsolutePath()
                 +(oldPath!=null?":"+oldPath:":/system/bin:/system/xbin"));
-            // Если используемый на устройстве /system/bin/sh - это mksh, ENV подхватится сам
-            // при интерактивном запуске; для прочих шеллов остаётся ". bin/profile.sh" вручную.
-            pb.environment().put("ENV", new File(bbBin,"profile.sh").getAbsolutePath());
+            // ENV=profile.sh пробовали для автозагрузки на mksh, но это меняет вид приглашения
+            // (путь пропадает из PS1) - больше не ставим, активация остаётся ". bin/profile.sh" вручную.
             sshdProcess=pb.start();
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
