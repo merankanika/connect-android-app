@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.connect.app">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <!-- targetSdkVersion сознательно держим на 28 (как Termux) - начиная с API 29 Android
+         запрещает исполнять файлы, которые приложение само записало в свои данные (W^X).
+         Нам это нужно, чтобы можно было класть бинарники в bin/ и запускать их без пересборки.
+         Это ограничение завязано именно на targetSdkVersion в манифесте, а не на версию ОС
+         устройства - см. https://developer.android.com/about/versions/10/behavior-changes-10#execute-permission -->
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
