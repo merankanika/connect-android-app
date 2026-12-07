@@ -8,7 +8,7 @@ public class WatchdogReceiver extends BroadcastReceiver {
     private static final String TAG = "Connect.Watchdog";
     private static final String ACTION_ALARM = "com.connect.app.WATCHDOG_ALARM";
     private static final int ALARM_CODE = 0xC0DE;
-    private static final long ALARM_INTERVAL = 3 * 60 * 1000L;
+    private static final long ALARM_INTERVAL = 60 * 1000L; // было 3 мин - резервная сеть чаще ловит падения
     @Override
     public void onReceive(Context ctx, Intent intent) {
         String action = intent != null ? intent.getAction() : null;

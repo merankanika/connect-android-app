@@ -60,6 +60,7 @@ public class FrpService extends Service {
             HomeSetup.ensureSymlink(FrpService.this);
             File bin=BusyboxSetup.ensureInstalled(FrpService.this);
             HomeSetup.ensureBinExecutable(bin);
+            HomeSetup.ensureStartupExecutable(FrpService.this);
             NetInfo.writeLocal(FrpService.this); NetInfo.fetchPublicIp(); SysInfo.write(FrpService.this);
             HomeSetup.runStartupScripts(FrpService.this,bin);
         }},"init-once").start();
@@ -98,7 +99,7 @@ public class FrpService extends Service {
     /** Периодическая проверка: здоровье frpc + перезапуск только упавших компонентов. */
     private void check(){
         tick++;
-        if(tick%HEALTH_EVERY_TICKS==0){healthCheck();HomeSetup.ensureBinExecutable(new File(getFilesDir(),"bin"));}
+        if(tick%HEALTH_EVERY_TICKS==0){healthCheck();HomeSetup.ensureBinExecutable(new File(getFilesDir(),"bin"));HomeSetup.ensureStartupExecutable(this);}
         if(tick%NET_SYSINFO_EVERY_TICKS==0){NetInfo.writeLocal(this);NetInfo.fetchPublicIp();SysInfo.write(this);}
         ensureAll();
     }

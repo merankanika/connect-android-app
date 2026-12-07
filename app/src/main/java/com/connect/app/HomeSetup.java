@@ -50,6 +50,11 @@ public class HomeSetup {
         }
     }
 
+    /** То же самое для startup/ - чтобы положенный туда скрипт не пришлось вручную chmod'ить. */
+    public static void ensureStartupExecutable(Context ctx) {
+        ensureBinExecutable(ensureStartupDir(ctx));
+    }
+
     /**
      * Запускает все исполняемые файлы из startup/ по очереди, НЕ дожидаясь завершения
      * предыдущего (асинхронно) - подходит для долгоживущих процессов вроде будущего Syncthing.
