@@ -41,6 +41,10 @@ public class SshdService extends Service {
             String oldPath=System.getenv("PATH");
             pb.environment().put("PATH", getApplicationInfo().nativeLibraryDir+":"+bbBin.getAbsolutePath()
                 +(oldPath!=null?":"+oldPath:":/system/bin:/system/xbin"));
+            // HOME не задан в окружении процесса по умолчанию (у Android нет осмысленного
+            // /etc/passwd для uid приложения) - из-за этого SFTP-клиенты (WinSCP "Домой" и т.п.)
+            // уходили в /sdcard. Задаём явно - тогда "дом" сессии это папка приложения.
+            pb.environment().put("HOME", getFilesDir().getAbsolutePath());
             // ENV=profile.sh пробовали для автозагрузки на mksh, но это меняет вид приглашения
             // (путь пропадает из PS1) - больше не ставим, активация остаётся ". bin/profile.sh" вручную.
             sshdProcess=pb.start();

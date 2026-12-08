@@ -58,6 +58,8 @@ public class FrpService extends Service {
         // автозапуск startup/-скриптов, первичное наполнение network.txt/sysinfo.txt.
         new Thread(new Runnable(){public void run(){
             HomeSetup.ensureSymlink(FrpService.this);
+            HomeSetup.ensureReverseLink(FrpService.this);
+            HomeSetup.ensureStorageLinks(FrpService.this);
             File bin=BusyboxSetup.ensureInstalled(FrpService.this);
             HomeSetup.ensureBinExecutable(bin);
             HomeSetup.ensureStartupExecutable(FrpService.this);
@@ -144,7 +146,8 @@ public class FrpService extends Service {
         if(s5!=null&&s5.isRunning())return;
         if(s5!=null){Log.w(TAG,"socks5 died");s5.stop();s5=null;bS5.died(now);}
         if(!bS5.ready(now))return;
-        Socks5Server n=new Socks5Server(sc.port,sc.username,sc.password);
+        String dns=("system".equalsIgnoreCase(sc.dns))?null:sc.dns;
+        Socks5Server n=new Socks5Server(sc.port,sc.username,sc.password,dns);
         try{n.start();s5=n;bS5.started(now);Log.i(TAG,"socks5 :"+sc.port);}
         catch(IOException e){Log.e(TAG,"socks5: "+e);bS5.died(now);}
     }

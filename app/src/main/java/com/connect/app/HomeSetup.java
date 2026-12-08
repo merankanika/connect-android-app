@@ -56,6 +56,50 @@ public class HomeSetup {
     }
 
     /**
+     * Симлинки на корни хранилищ (внутренняя память, microSD и т.п.) в files/linked/ - чтобы
+     * из домашней папки SSH-сессии было видно всю файловую систему Android, а не только то,
+     * что лежит в приватных данных приложения. getExternalFilesDirs() работает с API 19 и не
+     * требует StorageManager/StorageVolume (появились позже) - для каждого тома он возвращает
+     * ".../Android/data/<pkg>/files", поднимаемся на 4 уровня вверх до корня тома.
+     */
+    public static void ensureStorageLinks(Context ctx) {
+        try {
+            File linked = new File(ctx.getFilesDir(), "linked");
+            linked.mkdirs();
+            File[] dirs = ctx.getExternalFilesDirs(null);
+            File primary = android.os.Environment.getExternalStorageDirectory();
+            int sdIndex = 1;
+            for (File d : dirs) {
+                if (d == null) continue;
+                File root = d;
+                for (int i = 0; i < 4 && root != null; i++) root = root.getParentFile();
+                if (root == null || !root.exists()) continue;
+                String name = root.equals(primary) ? "internal" : ("sdcard" + (sdIndex++));
+                File link = new File(linked, name);
+                if (Files.exists(link.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
+                try { Files.createSymbolicLink(link.toPath(), root.toPath()); Log.i(TAG, name + " -> " + root); }
+                catch (Exception e) { Log.w(TAG, "link " + name + ": " + e); }
+            }
+        } catch (Exception e) { Log.e(TAG, "ensureStorageLinks: " + e); }
+    }
+
+    /**
+     * Обратная ссылка: files/ (домашняя папка SSH) видна и из /sdcard/Documents/Connect/files-linked.
+     * Безопасно с точки зрения "очистителей": это другой UID, и права доступа к приватным данным
+     * приложения (обычно owner-only) действуют и ЧЕРЕЗ симлинк - сторонний процесс с другим UID
+     * получит "Permission denied" при попытке прочитать или удалить что-то по этому пути, а не
+     * доступ к реальным файлам. Полезна в первую очередь для той же SSH-сессии (тот же UID).
+     */
+    public static void ensureReverseLink(Context ctx) {
+        try {
+            File link = new File(ConfigReader.getConfigDir(), "files-linked");
+            if (Files.exists(link.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+            Files.createSymbolicLink(link.toPath(), ctx.getFilesDir().toPath());
+            Log.i(TAG, "files-linked -> " + ctx.getFilesDir());
+        } catch (Exception e) { Log.e(TAG, "ensureReverseLink: " + e); }
+    }
+
+    /**
      * Запускает все исполняемые файлы из startup/ по очереди, НЕ дожидаясь завершения
      * предыдущего (асинхронно) - подходит для долгоживущих процессов вроде будущего Syncthing.
      * Называй файлы с цифровым префиксом (01-syncthing.sh, 02-...), если важен порядок запуска.

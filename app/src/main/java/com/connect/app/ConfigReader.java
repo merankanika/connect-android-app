@@ -17,7 +17,8 @@ public class ConfigReader {
             if (!socks5.exists()) writeFile(socks5,
                 "# SOCKS5-прокси. Слушает на всех интерфейсах, поэтому без пароля\n" +
                 "# через frp-туннель им сможет пользоваться кто угодно.\n" +
-                "port=1080\nenabled=true\nusername=connect\npassword=" + randomPassword(12) + "\n");
+                "port=1080\nenabled=true\nusername=connect\npassword=" + randomPassword(12) +
+                "\n# Резолвер для доменных SOCKS5-запросов (remote DNS в клиенте). system - через сеть телефона.\ndns=1.1.1.1\n");
             File sshd = new File(dir, "sshd.conf");
             if (!sshd.exists()) writeFile(sshd,
                 "# SSH/SFTP-сервер. Пароль создан случайно при первом запуске, можно заменить.\n" +
@@ -105,6 +106,7 @@ public class ConfigReader {
                 else if ("username".equals(k)) cfg.username = v;
                 else if ("password".equals(k)) cfg.password = v;
                 else if ("enabled".equals(k)) cfg.enabled = v.equalsIgnoreCase("true") || v.equals("1");
+                else if ("dns".equals(k)) cfg.dns = v;
             }
             br.close();
         } catch (Exception e) { Log.e(TAG, "readSocks5Config: " + e); }
@@ -115,5 +117,8 @@ public class ConfigReader {
         public String username = "";
         public String password = "";
         public boolean enabled = true;
+        // DNS-сервер для резолвинга доменных SOCKS5-запросов (клиент в режиме "remote DNS").
+        // "" или "system" - резолвить как обычно, через текущую сеть телефона.
+        public String dns = "1.1.1.1";
     }
 }

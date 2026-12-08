@@ -9,9 +9,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class Socks5Server {
     private static final String TAG="Connect.Socks5";
-    private final int port; private final String user,pass; private final boolean auth;
+    private final int port; private final String user,pass,dns; private final boolean auth;
     private ServerSocket ss; private final AtomicBoolean running=new AtomicBoolean(false);
-    public Socks5Server(int port,String u,String p){this.port=port;this.user=u==null?"":u;this.pass=p==null?"":p;this.auth=!user.isEmpty();}
+    public Socks5Server(int port,String u,String p){this(port,u,p,null);}
+    /** dns - адрес сервера (например "1.1.1.1") для резолвинга доменных SOCKS5-запросов (ATYP=3)
+     *  через выбранный ресолвер вместо того, что выдал оператор/роутер; null/"" - системный. */
+    public Socks5Server(int port,String u,String p,String dns){this.port=port;this.user=u==null?"":u;this.pass=p==null?"":p;this.auth=!user.isEmpty();this.dns=dns;}
     public void start() throws IOException {
         ss=new ServerSocket(); ss.setReuseAddress(true); ss.bind(new InetSocketAddress(port));
         running.set(true);
@@ -52,7 +55,14 @@ public class Socks5Server {
             else{out.write(new byte[]{5,8,0,1,0,0,0,0,0,0});out.flush();c.close();return;}
             int dport=(rb(in)<<8)|rb(in);
             if(cmd!=1){out.write(new byte[]{5,7,0,1,0,0,0,0,0,0});out.flush();c.close();return;}
-            try{tgt=new Socket();tgt.connect(new InetSocketAddress(host,dport),10000);}
+            InetSocketAddress dest;
+            if(atyp==3&&dns!=null&&dns.length()>0){
+                // "Удалённый DNS" клиента: резолвим через выбранный сервер (например 1.1.1.1),
+                // а не через то, что подсунет текущая сеть телефона. При сбое - откат на системный.
+                try{dest=new InetSocketAddress(DnsResolver.resolve(host,dns,3000),dport);}
+                catch(IOException e){dest=new InetSocketAddress(host,dport);}
+            }else dest=new InetSocketAddress(host,dport);
+            try{tgt=new Socket();tgt.connect(dest,10000);}
             catch(IOException e){out.write(new byte[]{5,4,0,1,0,0,0,0,0,0});out.flush();c.close();return;}
             byte[]la=tgt.getLocalAddress().getAddress();
             if(la.length==4){byte[]r=new byte[10];r[0]=5;r[3]=1;System.arraycopy(la,0,r,4,4);r[8]=(byte)((dport>>8)&0xFF);r[9]=(byte)(dport&0xFF);out.write(r);}
