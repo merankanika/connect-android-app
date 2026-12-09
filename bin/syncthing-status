@@ -48,18 +48,30 @@ if [ -n "$CURLPATH" ]; then
     [ "$AID" = "$MYID" ] && echo "  совпадает с GUI-API" || echo "  РАСХОЖДЕНИЕ: API даёт $AID, а cert.pem — $MYID"
   fi
 fi
+ver=$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' "$CF" 2>/dev/null | head -1)
+[ -n "$ver" ] && echo "  версия конфига: $ver  (у этого бинарника нет --device-id: $(sh "$ST_BIN" --version 2>/dev/null | head -1))"
 fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
 [ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (имя, не ID; отличает один комплект ключей от другого)"
 
+# Элементы config.xml могут быть многострочными, поэтому сначала схлопываем файл в одну
+# строку и разбираем по элементам, а не по строкам.
+FLAT=$(sed ':a;N;$!ba;s/\n/ /g' "$CF" 2>/dev/null)
+
 echo "== устройства, записанные в этот конфиг =="
-if [ -f "$CF" ] && grep -q '<device ' "$CF" 2>/dev/null; then
-  grep '<device ' "$CF" | while read -r L; do
-    DID2=$(printf '%s' "$L" | sed -n 's/.*id="\([^"]*\)".*/\1/p')
-    NM=$(printf '%s' "$L" | sed -n 's/.*name="\([^"]*\)".*/\1/p')
-    if [ "$DID2" = "$MYID" ]; then TAG="   <- это сам телефон, так делать не надо"
+if [ -n "$FLAT" ] && printf '%s' "$FLAT" | grep -q '<device '; then
+  # У тэга может быть перенос строки вместо пробела (config.xml не всегда в одну строку),
+  # поэтому нормализуем. <device> внутри <folder> — это расшаренная папка, а не сосед:
+  # у него нет name=, по этому и различаем.
+  printf '%s\n' "$FLAT" | sed 's/<device[[:space:]]/\n<device /g' | sed -n 's:^<device \([^>]*\)>.*:\1:p' |
+  while read -r A; do
+    DID2=$(printf '%s' "$A" | sed -n 's:.*id="\([^"]*\)".*:\1:p')
+    NM=$(printf '%s' "$A" | sed -n 's:.*name="\([^"]*\)".*:\1:p')
+    [ -n "$DID2" ] || continue
+    if [ -z "$NM" ]; then TAG="   <- записан внутри <folder>: расшаренная папка, не сосед"
+    elif [ "$DID2" = "$MYID" ]; then TAG="   <- это сам телефон, так делать не надо"
     else TAG=""; fi
     echo "  $DID2  $NM$TAG"
-  done
+  done | sort -u
 else
   echo "  ни одного <device>: синхронизировать не с кем — добавь ID второй стороны"
 fi
@@ -77,22 +89,23 @@ for d in "$ST_CONF" "$CONNECT_CONF/syncthing" "$CONNECT_HOME/.local/state/syncth
   [ -d "$d" ] || continue
   f=$(sha256sum "$d/cert.pem" 2>/dev/null | cut -c1-12)
   i2=$(sh "$CONNECT_BIN/syncthing-id" "$d/cert.pem" 2>/dev/null | head -1)
-  n=$(grep -c '<device ' "$d/config.xml" 2>/dev/null); n=${n:-0}
-  echo "  ${i2:-нет ключа}  устройств:$n  $d"
+  n=$(grep -c '<device[[:space:]]' "$d/config.xml" 2>/dev/null); n=${n:-0}
+  echo "  ${i2:-нет ключа}  device-записей:$n  $d   (в их число входят и <device> внутри <folder> — это шары, не соседи)"
 done
 
 echo "== слушатели из конфига =="
 grep -o '<address>[^<]*</address>' "$CF" 2>/dev/null | head -6 | sed 's/^/  /'
 
 echo "== папки, которые он собирается синхронизировать =="
-if [ -f "$CF" ] && grep -q '<folder ' "$CF" 2>/dev/null; then
-  grep '<folder ' "$CF" | while read -r L; do
-    FID=$(printf '%s' "$L" | sed -n 's/.*<folder id="\([^"]*\)".*/\1/p')
-    LBL=$(printf '%s' "$L" | sed -n 's/.* label="\([^"]*\)".*/\1/p')
-    PTH=$(printf '%s' "$L" | sed -n 's/.* path="\([^"]*\)".*/\1/p')
-    TYP=$(printf '%s' "$L" | sed -n 's/.* type="\([^"]*\)".*/\1/p')
-    echo "  id=$FID  label=$LBL  type=$TYP"
-    echo "      path=$PTH"
+if [ -n "$FLAT" ] && printf '%s' "$FLAT" | grep -q '<folder '; then
+  printf '%s\n' "$FLAT" | sed 's/<folder[[:space:]]/\n<folder /g' | sed -n 's:^<folder \([^>]*\)>.*:\1:p' |
+  while read -r A; do
+    FID=$(printf '%s' "$A" | sed -n 's:.*id="\([^"]*\)".*:\1:p')
+    LBL=$(printf '%s' "$A" | sed -n 's:.*label="\([^"]*\)".*:\1:p')
+    PTH=$(printf '%s' "$A" | sed -n 's:.*path="\([^"]*\)".*:\1:p')
+    TYP=$(printf '%s' "$A" | sed -n 's:.*type="\([^"]*\)".*:\1:p')
+    echo "  id=${FID:-<пусто>}  label=${LBL:-<пусто>}  type=$TYP"
+    echo "      path=${PTH:-<пусто>}"
     case "$PTH" in
       '') echo "      путь пустой — Syncthing подставит default (см. paths выше), а это внутренние данные приложения" ;;
       "$CONNECT_HOME"/*|/data/data/*|/data/user/*)
@@ -108,7 +121,10 @@ echo "== подозрительные файлы в bin/ =="
 z=0
 for f in "$CONNECT_BIN"/*; do
   [ -f "$f" ] || continue
-  if [ ! -s "$f" ]; then echo "  ! $f — 0 байт, исполняется молча с кодом 0"; z=$((z+1)); fi
+  if [ ! -s "$f" ]; then echo "  ! $f — 0 байт, исполняется молча с кодом 0"; z=$((z+1)); continue; fi
+  case "$(sed -n '1p' "$f" 2>/dev/null)" in
+    *"version https://git-lfs.github.com"*) echo "  ! $f — это git-lfs указатель, а не файл: забери бинарник из git по-честному"; z=$((z+1));;
+  esac
 done
 [ "$z" -eq 0 ] && echo "  пустых нет"
 

@@ -13,7 +13,7 @@ set -e
 cd "$(dirname "$0")/.."
 OUT=dist/connect-bootstrap.sh
 FILES="bin/connect-env.sh bin/syncthing-id bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
-       bin/syncthing-status bin/syncthing-restart bin/connect-backup bin/syncthing-set-password
+       bin/syncthing-status bin/syncthing-restart bin/syncthing-peer bin/connect-backup bin/syncthing-set-password
        startup/01-syncthing.sh"
 python3 - "$OUT" $FILES <<'PY'
 import sys, re
@@ -28,7 +28,7 @@ for f in sys.argv[2:]:
         sys.exit(f"{f}: CRLF — на Android ломает shebang")
 FILES = sys.argv[2:]
 files = """bin/connect-env.sh bin/syncthing-id bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
-bin/syncthing-status bin/syncthing-restart bin/connect-backup bin/syncthing-set-password
+bin/syncthing-status bin/syncthing-restart bin/syncthing-peer bin/connect-backup bin/syncthing-set-password
 startup/01-syncthing.sh""".split()
 CH = 64  # байт исходника на одну строку -> ~256 символов escape
 L = ['#!/system/bin/sh',

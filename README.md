@@ -87,7 +87,7 @@ bin/                         — утилиты: что кладётся в file
 │                              (бинарник рядом называется syncthing-bin и в git не лежит —
 │                               он весит ~40 МБ: скачиваешь сам, кладёшь в files/bin/)
 ├── connect-env.sh           — один источник путей для всех скриптов (обязателен)
-├── syncthing-start|stop|restart|status|id
+├── syncthing-start|stop|restart|status|id|peer
 │                              (id — ID устройства из cert.pem, работает без сети и без curl)
 ├── busybox, curl, sslocal   — то, что удобно иметь в SSH-сессии (curl — именно в bin/, не рядом)
 startup/                     — шаблоны автозапуска: что кладётся в files/startup/

@@ -145,12 +145,33 @@ fork на весь расчёт, остальное арифметика шел�
 ```sh
 sh bin/syncthing-id                       # ID из ST_CONF/cert.pem
 sh bin/syncthing-id --self-test           # сверка с примером из документации: ждём C5PD
+sh bin/syncthing-peer show              # что расшарено и с кем, глазами (GUI-API)
 ```
 
 `syncthing-status` зовёт его первым и сравнивает с `--device-id` и с GUI-API: если источники
 расходятся, это видно сразу. И если вычисленный ID стоит в конфиге как `<device id=...>`,
 статус говорит прямо: телефон добавил сам себя, а значит `config.xml` приехал с другого
 устройства и папки в нём расшарены тоже не тем.
+
+## syncthing-peer — расшаривание без мыши
+
+`bin/syncthing-peer` ходит в тот же GUI-API, что и браузер (`/rest/config/devices`,
+`/rest/config/folders`, `…/<id>` для удаления; изменения применяются сразу, без рестарта —
+[config endpoints](https://docs.syncthing.net/rest/config.html)). Нужен рабочий `curl` и
+`<apikey>` из `config.xml` — и то и другое находит `connect-env.sh`. Ключи он не трогает:
+ID устройства — производная от `cert.pem`, так что ни `add`, ни `drop`, ни `folder`
+идентичность не меняют.
+
+```sh
+sh bin/syncthing-peer show                                # устройства, папки, кто на связи
+sh bin/syncthing-peer drop                                # убрать из списка собственный ID
+sh bin/syncthing-peer add <ID второй стороны> [имя]
+sh bin/syncthing-peer folder <id> <путь> [ID второй стороны]
+```
+
+Показательный случай, ради которого он появился: на телефоне собственный ID стоял в списке
+`<device>` сам на себя (и дважды), а единственная `<folder>` была с пустым `path`, то есть
+уезжала во внутренние данные приложения. Глазами в XML это не видно, `show` — видно.
 
 ## Как это автозапускается и кто за этим следит
 

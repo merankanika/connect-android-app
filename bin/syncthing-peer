@@ -1,0 +1,121 @@
+#!/system/bin/sh
+# syncthing-peer — правка того, с кем и что синхронизировать, через GUI-API (как в морде,
+# только без мыши). Нужен рабочий curl (bin/curl) и apikey из config.xml; connect-env.sh
+# находит и то и другое.
+#
+#   sh bin/syncthing-peer show
+#   sh bin/syncthing-peer drop            # убрать из устройств собственный ID
+#   sh bin/syncthing-peer add <ID> [имя]  # добавить второй конец
+#   sh bin/syncthing-peer folder <id> <путь> [ID ...]   # создать папку и расшарить
+#
+# Ключи (key.pem/cert.pem) скрипт не трогает: ID устройства от них не зависит и не меняется.
+
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e"; exit 1; }; . "$_e"
+[ -n "$CURLPATH" ] || { echo "нет curl: положи рабочий бинарник в bin/curl"; exit 1; }
+[ -n "$APIKEY" ] || echo "в конфиге нет <apikey> — морда с паролем, но API без ключа не ответить"
+
+MYID=$(sh "$CONNECT_BIN/syncthing-id" "$ST_CONF/cert.pem" 2>/dev/null | head -1)
+
+api() {                                    # api МЕТОД ПУТЬ [json] -> тело, затем код отдельной строкой
+  J=$3
+  if [ -n "$J" ]; then
+    "$CURLPATH" -s -k -m 10 -X "$1" -H "X-API-Key: $APIKEY" -H 'Content-Type: application/json' \
+      -d "$J" -w '\n%{http_code}\n' "$SCHEME://$ST_UI$2" 2>&1
+  else
+    "$CURLPATH" -s -k -m 10 -X "$1" -H "X-API-Key: $APIKEY" -w '\n%{http_code}\n' \
+      "$SCHEME://$ST_UI$2" 2>&1
+  fi
+}
+
+code_of() { printf '%s' "$1" | tail -1; }
+body_of() { printf '%s' "$1" | sed '$d'; }
+
+# http или https? Syncthing включает TLS, если в gui стоит https-сертификат, так что пробуем оба
+pick_scheme() {
+  for s in http https; do
+    out=$("$CURLPATH" -s -k -m 5 -H "X-API-Key: $APIKEY" -w '\n%{http_code}\n' "$s://$ST_UI/rest/system/version" 2>/dev/null)
+    c=$(code_of "$out")
+    if [ "$c" = "200" ]; then SCHEME=$s; VER=$(body_of "$out"); return 0; fi
+  done
+  echo "Syncthing не отвечает на $ST_UI (последний код: $c) — поднят ли он: sh bin/syncthing-start"
+  exit 1
+}
+
+flat() { sed ':a;N;$!ba;s/\n/ /g'; }             # JSON с отступами -> одна строка
+each_item() { sed 's/},[[:space:]]*{/}\n{/g'; }  # по объекту на строку
+
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+say() {
+  c=$(code_of "$1"); b=$(body_of "$1")
+  case "$c" in
+    2??) echo "  ок ($c)";;
+    *)   echo "  НЕ вышло ($c)"; [ -n "$b" ] && printf '%s\n' "$b" | sed 's/^/    /';;
+  esac
+  [ "$c" = "403" ] && echo "    403 = пароль на морде есть, а ключа нет: возьми <apikey> из config.xml"
+}
+
+cmd=$1; shift || true
+pick_scheme
+echo "Syncthing $ST_UI ($SCHEME), версия: $(printf '%s' "$VER" | sed -n 's|.*"version"[^"]*"\([^"]*\)".*|\1|p')"
+[ -n "$MYID" ] && echo "ID этого устройства: $MYID"
+
+case "$cmd" in
+  show|'')
+    # Syncthing отдаёт JSON с отступами и пробелом после двоеточия, поэтому везде
+    # «ключ"[^"]*"значение» — пробел и перенос строки попадают в [^"]*.
+    echo "== устройства =="
+    r=$(api GET /rest/config/devices); say "$r"
+    body_of "$r" | flat | each_item |
+      sed -n 's|.*"deviceID"[^"]*"\([A-Z2-7-]*\)".*"name"[^"]*"\([^"]*\)".*|\1  \2|p' | sed 's/^/  /'
+    echo "== папки =="
+    r=$(api GET /rest/config/folders); say "$r"
+    body_of "$r" | flat | each_item |
+      sed -n 's|.*"id"[^"]*"\([^"]*\)".*"label"[^"]*"\([^"]*\)".*"path"[^"]*"\([^"]*\)".*|\1  \2  ->  \3|p' | sed 's/^/  /'
+    echo "== кто на связи =="
+    r=$(api GET /rest/system/connections); say "$r"
+    body_of "$r" | flat | sed 's|"inferredAddrs".*||' | sed 's/},[[:space:]]*"/}\n"/g' |
+      sed -n 's|^"\([A-Z2-7-]*\)"[[:space:]]*:[[:space:]]*{.*"connected"[^a-z]*\([a-z]*\).*|\1  connected=\2|p' | sed 's/^/  /'
+    ;;
+
+  drop)
+    ID=${1:-$MYID}
+    [ -n "$ID" ] || { echo "не знаю собственный ID (syncthing-id молчит)"; exit 1; }
+    echo "удаляю устройство $ID из своего списка"
+    say "$(api DELETE "/rest/config/devices/$ID")"
+    ;;
+
+  add)
+    ID=$1; NAME=$2
+    [ -n "$ID" ] || { echo "add <ID> [имя]"; exit 1; }
+    case "$ID" in *[!A-Z2-7-]*) echo "ID '$ID' не похож на syncthing-ный (A-Z, 2-7, дефисы)"; exit 1;; esac
+    [ "$ID" = "$MYID" ] && { echo "это ID самого телефона — добавлять себя в устройства смысла нет"; exit 1; }
+    [ -n "$NAME" ] || NAME="peer"
+    j='{"deviceID":"'"$ID"'","name":"'"$(json_escape "$NAME")"'","addresses":["dynamic"],"compression":"metadata","introducer":false}'
+    echo "добавляю $ID как «$NAME»"
+    say "$(api POST /rest/config/devices "$j")"
+    echo "теперь на второй стороне надо сделать то же самое с ID $MYID и расшарить папку"
+    ;;
+
+  folder)
+    FID=$1; PATH_=$2; shift 2 2>/dev/null || true
+    [ -n "$FID" ] && [ -n "$PATH_" ] || { echo "folder <id> <путь> [ID устройства ...]"; exit 1; }
+    case "$FID" in *[!A-Za-z0-9-]*) echo "id папки '$FID': только буквы, цифры, дефис"; exit 1;; esac
+    case "$PATH_" in /*) ;; *) echo "путь должен быть абсолютным: $PATH_"; exit 1;; esac
+    [ -d "$PATH_" ] || echo "  каталога $PATH_ ещё нет — syncthing его не создаст сам: mkdir -p"
+    DEV=""
+    for d in $@ ""; do
+      [ -n "$d" ] || continue
+      case "$d" in *[!A-Z2-7-]*) echo "не похоже на ID: $d"; exit 1;; esac
+      DEV="$DEV{\"deviceID\":\"$d\"},"
+    done
+    [ -n "$DEV" ] || { echo "не у кого спрашивать папку: добавь ID второй стороны (или сначала sh bin/syncthing-peer add <ID>)"; exit 1; }
+    DEV=${DEV%,}
+    j='{"id":"'"$FID"'","label":"'"$(json_escape "$FID")"'","path":"'"$(json_escape "$PATH_")"'","type":"sendreceive","devices":['"$DEV"']}'
+    echo "создаю папку $FID -> $PATH_"
+    say "$(api POST /rest/config/folders "$j")"
+    ;;
+
+  *)
+    echo "не знаю команды '$cmd'"; echo "покажу так:  sh bin/syncthing-peer show"; exit 1;;
+esac

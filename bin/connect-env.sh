@@ -23,8 +23,13 @@ ST_DATA=${ST_DATA:-$CONNECT_HOME/syncthing-data}
 ST_LOGDIR=${ST_LOGDIR:-$ST_DATA/logs}
 # curl и apikey: в bin/curl может лежать нулевой файл (классика этой платформы), поэтому
 # проверяем размер, а не только -x; и пробуем системный как запасной.
-if [ -s "$CONNECT_BIN/curl" ]; then CURLPATH="$CONNECT_BIN/curl"
-else command -v curl >/dev/null 2>&1 && CURLPATH=curl; fi
+if [ -z "$CURLPATH" ]; then
+  if [ -s "$CONNECT_BIN/curl" ] && ! sed -n '1p' "$CONNECT_BIN/curl" 2>/dev/null | grep -q 'git-lfs.github.com'; then
+    CURLPATH="$CONNECT_BIN/curl"                       # git-овский LFS-указатель выглядит как файл, но им не является
+  else
+    command -v curl >/dev/null 2>&1 && CURLPATH=$(command -v curl)
+  fi
+fi
 export CURLPATH
 APIKEY=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$ST_CONF/config.xml" 2>/dev/null | head -1)
 export APIKEY
