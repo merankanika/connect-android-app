@@ -135,8 +135,47 @@ public class Hardening {
         l.add((Guard.jobScheduled(ctx) ? "  ✓ " : "  ✗ ") + "джоба по расписанию (15 мин)");
         l.add((Guard.netJobScheduled(ctx) ? "  ✓ " : "  ○ ") + "джоба «как появится сеть»");
         l.add((Guard.alarmScheduled(ctx) ? "  ✓ " : "  ✗ ") + "будильник стража (60 сек)");
+        int procs = selfProcessCount();
+        l.add((procs > 20 ? "  ✗ " : "  ✓ ") + "своих процессов сейчас: " + (procs < 0 ? "не известно" : String.valueOf(procs))
+            + " из ~32 — лимит Android 12 на «phantom»-процессы считается по cgroup, не по родителю");
+        l.add("    (nohup и двойной fork от него не спасают; поднять лимит можно только WRITE_SECURE_SETTINGS или shell)");
         l.add("  ○ MIUI «Автозапуск» и «Контроль фоновой активности → без ограничений» — программно не читаются, проверь руками");
         return l.toArray(new String[l.size()]);
+    }
+
+    /**
+     * Сколько процессов крутится с нашим uid — это и есть расход по лимиту «phantom processes».
+     * Считаем по /proc, а не по родителям: Android 12 (PhantomProcessList) вытаскивает списки
+     * из cgroup приложения, то есть перепривязка к init (nohup/двойной fork) от лимита не спасает.
+     * Чужие uid читаются через SELinux-ограничение и молча пропускаются — остаются только наши.
+     */
+    public static int selfProcessCount() {
+        int me = android.os.Process.myPid();
+        int uid = android.os.Process.myUid();
+        File[] pids = new File("/proc").listFiles();
+        if (pids == null) return -1;
+        int n = 0;
+        for (File d : pids) {
+            String nm = d.getName();
+            if (nm.length() == 0 || !Character.isDigit(nm.charAt(0))) continue;
+            int pid;
+            try { pid = Integer.parseInt(nm); } catch (Exception e) { continue; }
+            if (pid == me) continue;
+            BufferedReader br = null;
+            try {
+                br = new BufferedReader(new FileReader(new File(d, "status")));
+                String l;
+                while ((l = br.readLine()) != null) {
+                    if (l.startsWith("Uid:")) {
+                        String[] f = l.split("\\s+");
+                        if (f.length > 1 && Integer.parseInt(f[1]) == uid) n++;
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally { if (br != null) try { br.close(); } catch (IOException ignored) {} }
+        }
+        return n;
     }
 
     /** Пряник: экран MIUI с автозапуском/разрешениями приложения. false — такого экрана нет (не MIUI). */

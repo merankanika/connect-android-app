@@ -1,8 +1,8 @@
 #!/system/bin/sh
 . "$(dirname "$0")/connect-env.sh"
 
-echo "== пути (должны совпадать с теми, что были при создании конфига) =="
-"$ST_BIN" paths --config="$ST_CONF" --data="$ST_DATA" 2>&1 | sed 's/^/  /'
+echo "== пути, которые использует раннер =="
+sh "$ST_BIN" paths 2>&1 | sed 's/^/  /'
 
 echo "== процесс =="
 if [ -f "$ST_DATA/st.pid" ] && kill -0 "$(cat "$ST_DATA/st.pid")" 2>/dev/null; then
@@ -12,8 +12,34 @@ else
 fi
 ps -A 2>/dev/null | grep '[s]yncthing' | sed 's/^/  ps: /'
 
-echo "== ID устройства =="
-"$ST_BIN" show --config="$ST_CONF" --data="$ST_DATA" 2>/dev/null | head -1 | sed 's/^/  /'
+echo "== ID устройства в ЭТОМ конфиге =="
+id=$(grep -o '<myID>[^<]*</myID>' "$ST_CONF/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
+# myID в config.xml есть не во всех версиях — если пусто, спрашиваем GUI-API или показываем хэш сертификата
+if [ -z "$id" ]; then
+  cu=""
+  [ -x "$CONNECT_BIN/curl" ] && cu="$CONNECT_BIN/curl"
+  [ -z "$cu" ] && command -v curl >/dev/null 2>&1 && cu=curl
+  if [ -n "$cu" ]; then
+    id=$("$cu" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
+  fi
+fi
+echo "  ${id:-config.xml не найден — тогда это НЕ та конфигурация, что надо}"
+if [ -z "$id" ]; then
+  h=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
+  echo "  ID из API не получен (Syncthing не запущен или морда на другом адресе); хэш сертификата: $h"
+fi
+ls -l "$ST_CONF/key.pem" 2>/dev/null | sed 's/^/  ключ: /' || echo "  ключа в $ST_CONF нет"
+[ -f "$ST_CONF/key.pem" ] && case "$ST_CONF" in
+  /storage/*|/sdcard*) echo "  ВНИМАНИЕ: key.pem на общем хранилище — читается любым приложением с доступом к файлам (Syncthing требует хранить ключ приватно). См. bin/README.md." ;;
+esac
+
+# Сколько комплектов ключей вообще накопилось: каждый — отдельное «устройство» в сети.
+echo "== все найденные конфиги (если ID различаются — где-то запускали без флагов) =="
+for d in "$ST_CONF" "$CONNECT_CONF/syncthing" "$CONNECT_HOME/.local/state/syncthing"; do
+  [ -f "$d/config.xml" ] || continue
+  id=$(grep -o '<myID>[^<]*</myID>' "$d/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
+  echo "  ${id:-без ID}  <-  $d"
+done
 
 echo "== слушатели из конфига =="
 grep -o '<address>[^<]*</address>' "$ST_CONF/config.xml" 2>/dev/null | head -6 | sed 's/^/  /'

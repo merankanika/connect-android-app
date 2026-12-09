@@ -17,10 +17,18 @@ CONNECT_TMP=${CONNECT_TMP:-$CONNECT_HOME/tmp}
 ST_CONF=${ST_CONF:-$CONNECT_CONF/syncthing-config}
 ST_DATA=${ST_DATA:-$CONNECT_HOME/syncthing-data}
 ST_LOGDIR=${ST_LOGDIR:-$ST_DATA/logs}
+# syncthing-bin — настоящий бинарник; syncthing — скрипт-раннер, подставляющий пути.
+# Разделение принципиальное: голый бинарник без --config/--data берёт ~/.local/state/syncthing
+# и генерирует НОВЫЙ ID устройства, с которым расшаренные папки расходятся.
 ST_BIN=${ST_BIN:-$CONNECT_BIN/syncthing}
+ST_BIN_REAL=${ST_BIN_REAL:-$CONNECT_BIN/syncthing-bin}
 ST_UI=${ST_UI:-127.0.0.1:8384}
 ST_MEMLIMIT=${ST_MEMLIMIT:-350MiB}
 ST_GOGC=${ST_GOGC:-40}
+
+# Drop-in для своих путей: положи bin/syncthing-local.sh со своими ST_CONF/ST_DATA/ST_UI,
+# если хочется, например, держать ключи во внутренних данных (см. bin/README.md).
+[ -f "$CONNECT_BIN/syncthing-local.sh" ] && . "$CONNECT_BIN/syncthing-local.sh"
 
 mkdir -p "$ST_CONF" "$ST_DATA" "$ST_LOGDIR" "$CONNECT_TMP" 2>/dev/null
 export HOME="$CONNECT_HOME" TMPDIR="$CONNECT_TMP"

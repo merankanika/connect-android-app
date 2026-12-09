@@ -42,6 +42,15 @@ public class FrpService extends Service {
     private final Backoff bFrpc=new Backoff(),bFrps=new Backoff(),bS5=new Backoff();
     private PowerManager.WakeLock wl;
     private java.lang.Process frpcP,frpsP; private Socks5Server s5;
+    /**
+     * Учёт детей: Android 12+ считает «phantom-процессами» именно дочерние процессы приложения
+     * и при превышении лимита убивает их, а без reap'а мёртвый ребёнок остаётся в таблице
+     * процессов как зомби и продолжает считаться. Прав на Settings.Global/DeviceConfig у нас нет
+     * (нет adb), поэтому единственное доступное средство — не плодить детей: реapить сразу.
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger spawned=new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger reaped=new java.util.concurrent.atomic.AtomicInteger();
+    public static int liveChildren(){int n=spawned.get()-reaped.get();return n<0?0:n;}
     private volatile boolean stopped=false;
     private TelephonyManager tm; private PhoneStateListener psl;
     private volatile boolean wdRunning=false; private Thread wdThread;
@@ -229,7 +238,7 @@ public class FrpService extends Service {
             f.setExecutable(true,false);
             ProcessBuilder pb=new ProcessBuilder(f.getAbsolutePath(),"-c",cfg.getAbsolutePath());
             pb.redirectErrorStream(true);pb.directory(cfg.getParentFile());
-            java.lang.Process p=pb.start();drain(p,so);return p;
+            java.lang.Process p=pb.start();spawned.incrementAndGet();drain(p,so);return p;
         }catch(IOException e){Log.e(TAG,"run "+so+": "+e);return null;}
     }
     private File extract(String n){
@@ -243,6 +252,9 @@ public class FrpService extends Service {
     }
     private void drain(final java.lang.Process p,final String n){Thread t=new Thread(new Runnable(){public void run(){
         try{BufferedReader br=new BufferedReader(new InputStreamReader(p.getInputStream()));String l;while((l=br.readLine())!=null)Log.d(TAG,"["+n+"] "+l);}catch(IOException ignored){}
+        // EOF по pipe ≠ процесс собран: без waitFor() ребёнок висит зомби и числится phantom'ом
+        try{p.waitFor();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}catch(Exception ignored){}
+        reaped.incrementAndGet();
     }},"drain-"+n);t.setDaemon(true);t.start();}
     @Override public void onDestroy(){
         super.onDestroy();unwatchNetwork();wdRunning=false;if(wdThread!=null)wdThread.interrupt();
@@ -293,7 +305,7 @@ public class FrpService extends Service {
         if(wl!=null&&wl.isHeld())wl.release();
     }
     private void kill(final java.lang.Process p,String n){if(p==null)return;
-        try{p.destroy();new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}p.destroyForcibly();}}).start();}
+        try{p.destroy();new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}try{p.destroyForcibly();p.waitFor();reaped.incrementAndGet();}catch(Exception ignored2){}}},"kill-reap-"+n).start();}
         catch(Exception e){Log.e(TAG,"kill "+n+": "+e);}
     }
     private void createChan(){ensureChannel(this);}
@@ -336,7 +348,7 @@ public class FrpService extends Service {
         long now=System.currentTimeMillis();
         if(now-lastHeartbeat<25000L&&note.equals(lastNote))return;
         lastHeartbeat=now;lastNote=note;
-        Wanted.patch(this,Wanted.STATE_FRP,"alive",frpcAlive?"1":"0","note",note,
+        Wanted.patch(this,Wanted.STATE_FRP,"alive",frpcAlive?"1":"0","note",note,"kids",String.valueOf(liveChildren()),
             "pid",String.valueOf(android.os.Process.myPid()),
             "uptime",String.valueOf(SystemClock.elapsedRealtime()));
     }

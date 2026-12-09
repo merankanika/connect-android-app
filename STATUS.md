@@ -5,7 +5,7 @@
 README, README рассказывает что приложение умеет в целом, а этот файл —
 что из этого проверено на реальных устройствах.
 
-Текущая версия: **v38**. Предыдущая — v37, собрана CI с первого прогона (run #19, зелёный), опубликована как релиз
+Текущая версия: **v39**. Предыдущие: v38 ([run #20](https://github.com/merankanika/connect-android-app/actions/runs/48398203336)), v37, собранная CI с первого прогона (run #19, зелёный), опубликована как релиз
 `v37` на коммите `ef01952`; `versionCode 37`, подпись тем же ключом
 (`c54abcd1…b966b435`) — проверено по скачанному APK, как и у v22/v34/v36. Предыдущая — v36, run #18.
 на коммите `70e4a2f`. Отдельного релиза `v35` нет: сборка v35 упала на четырёх ошибках javac
@@ -252,7 +252,7 @@ ADB отложен: на MIUI 12 для него нужен аккаунт Mi, �
 | `am set-standby-bucket … active` | shell | ✗ недоступно |
 | `device_config … max_phantom_processes` | shell | ✗ недоступно |
 | «без ограничений» для батареи | пользовательский диалог | ✓ есть (и есть в v36) |
-| `settings put global app_standby_enabled 0`, `settings_enable_monitor_phantom_procs=false` | WRITE_SECURE_SETTINGS | △ если MIUI даст «Изменение системных настроек» (⚡ INIT это сам детектит) |
+| `settings put global app_standby_enabled 0`, `settings_enable_monitor_phantom_procs=false` | WRITE_SECURE_SETTINGS | ✗ на MIUI 12/12C пункта «Изменение системных настроек» нет; остаётся shell (см. раздел v39) |
 | JobScheduler / AlarmManager / FGS / AccessibilityService / `:guard` | нет | ✓ работают |
 
 Что добавлено в v37 именно под это ограничение:
@@ -341,6 +341,127 @@ cat files/startup.log         # что реально произошло при 
 ```
 Если в `startup.log` видно `УМЕР сразу после запуска` — там же будут хвосты `stdout.log` и
 `syncthing.log` Syncthing: с ними разбор занимает один проход, а не переписку.
+
+## 🔧 v39 — раннер для Syncthing, честный разбор phantom-лимитов и профиль a11y-службы
+
+### `syncthing-bin` + `syncthing`-раннер
+
+`bin/` разведён так, как просил пользователь: настоящий бинарник называется **`syncthing-bin`**,
+а **`syncthing`** — это `/system/bin/sh`-скрипт ([bin/syncthing](bin/syncthing)), который всегда
+подставляет `--config=$ST_CONF --data=$ST_DATA`, если этих флагов нет в командной строке, и
+подставляет `serve` при запуске без аргументов. Проверено локально четырьмя прогонами:
+
+```
+$ syncthing serve --no-browser --no-upgrade
+  serve --no-browser --no-upgrade --config=…/syncthing-config --data=…/syncthing-data
+$ syncthing                       # «голый» запуск, который раньше создал второй ID
+  serve --config=…/syncthing-config --data=…/syncthing-data
+$ syncthing generate --no-port-probing
+  generate --no-port-probing --config=… --data=…
+$ syncthing paths --config=/elsewhere
+  paths --config=/elsewhere --data=…          # явный --config не дублируется
+```
+
+Добавлена защита от рекурсии: если `syncthing-bin` тоже оказался скриптом (начинается с `#!`),
+раннер останавливается с объяснением, вместо того чтобы бесконечно запускать сам себя.
+Пути — единственный источник, `connect-env.sh`; `syncthing-start` больше не дублирует флаги.
+`syncthing-status` печатает `<myID>` текущего конфига и **все найденные комплекты ключей**
+(`Documents/Connect/syncthing-config`, `Documents/Connect/syncthing`,
+`files/.local/state/syncthing`) — расхождение ID сразу видно. На устройстве их накопилось три,
+потому что голый запуск создал свой; это лечится именно раннером, а не памятью о флагах.
+
+### Про лимит «phantom»-процессов — важное уточнение к v37
+
+Смотрел исходник Android 12 ([PhantomProcessList.java](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android12-release/services/core/java/com/android/server/am/PhantomProcessList.java)):
+`lookForPhantomProcessesLocked()` открывает файл `cgroup.procs` контрольной группы приложения
+(`getCgroupFilePath(uid, pid)`) и считает **все** pid оттуда, кроме самого приложения, через
+`addChildPidLocked(app, pid, appPid)`. То есть учёт идёт по членству в cgroup, а **не** по родителю:
+`nohup`, двойной fork и перепривязка к init из лимита не выводят — потомок остаётся в cgroup
+предка, пока жив. Пришлось поправить собственное предположение из v37. Что это значит практично:
+
+- лимит (~32 на приложение, в Android 12 — по умолчанию включённый) мы не снимаем ничем:
+  `settings_enable_monitor_phantom_procs` требует WRITE_SECURE_SETTINGS, `device_config` — shell;
+- но наш реальный расход мал: frpc (1), sshd (1) + по одному потомку на активную SSH-сессию,
+  syncthing (1), короткие обёртки из `startup/` (умирают сами). Порядок — 3–6 процессов;
+- риск появляется, если параллельно поставить Termux или иной «ферменный» пакет: там лимит общий
+  по приложению, и добивает он как раз фоновые серверы;
+- для наблюдения добавлен `Hardening.selfProcessCount()`: считает процессы с нашим uid по /proc
+  (чужие uid SELinux не отдаёт) и выводит строку в чек-лист и в отчёт «💾 лог».
+
+### WRITE_SECURE_SETTINGS: обхода «в рамках приложения» нет
+
+В MIUI 12 на Redmi 12C пункта «Изменение системных настроек» нет (проверено на устройстве), а
+уровень защиты разрешения — `signature|privileged|development`: выдаётся подписью платформы,
+пре-инсталлом в priv-app, root или `pm grant` из shell ([AOSP Permissions.md](https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/permission/Permissions.md)).
+Из прав приложения его получить нельзя ни одним известным способом. Что реально можно попробовать
+без компьютера и без аккаунта Mi — **«Беспроводная отладка»** + LADB/Shizuku:
+- «Беспроводная отладка» — отдельный переключатель в «Для разработчиков» (Android 11+); аккаунт Mi
+  на Xiaomi требуют «Install via USB» и «Отладка с USB (настройки безопасности)», а не сама
+  беспроводная отладка ([adbkit](https://adbkit.com/blog/wireless-debugging-xiaomi-huawei-oppo-vivo),
+  [ADBKit про security settings](https://adbkit.com/blog/xiaomi-usb-debugging-security-settings));
+- LADB поднимает adb-сервер внутри телефона и подключается к localhost по коду сопряжения
+  ([XDA](https://xdaforums.com/t/say-hello-to-ladb-a-local-adb-shell-without-needing-root-or-a-computer.4204855/),
+  [инструкция](https://paget96projects.com/guides/how-to-grant-permissions-without-pc-using-ladb)),
+  то есть даёт именно shell-uid: `pm grant …WRITE_SECURE_SETTINGS`, `dumpsys deviceidle whitelist`,
+  `appops`, `am set-standby-bucket` — весь блок, который мы списали как «нужен adb»;
+- оговорка: MIUI иногда требует «Security settings» для *любого* транспорта adb, и на части
+  прошивок «Беспроводная отладка» просто отсутствует ([r/miui](https://www.reddit.com/r/miui/comments/1doogeh/wireless_debugging/))
+  — это проверяется за пять минут и без риска: если пункта нет или `pm grant` падает с
+  `SecurityException`, ничего не происходит.
+
+Выход из аккаунта Mi сам по себе `adb_enabled` не снимает — это флаг `Settings.Global`; но
+требование аккаунта всплывёт при следующем переключении, а «Отладку с USB (настройки безопасности)»
+MIUI имеет привычку сбрасывать после перезагрузки ([macrodroidforum](http://www.macrodroidforum.com/index.php?threads%2Ftutorial-how-to-apply-adb-hacks-to-xiaomi-devices.862%2Fpage-2=)),
+так что план «включил → сделал → вышел» рабочий, но с оговоркой про ребут.
+
+### Профиль a11y-службы снижен намеренно
+
+Служба больше не подписывается на смену окон: `accessibilityEventTypes` — `typeAnnouncement`
+(событие «ни о чём», которого легитимные автоматизаторы не просят), `flagIncludeNotImportantViews`
+из конфига убран, `canRetrieveWindowContent=false` был и остался. События нам не нужны: вотчдог
+службы крутится своим `Handler`-циклом ([ConnectAccessibilityService.java](app/src/main/java/com/connect/app/ConnectAccessibilityService.java)).
+Плюс — приватность (мы не видим чужой интерфейс), минус — меньше похоже на скример/кликер.
+
+Ответ на вопрос «приложения ругаются на любую службу или на конкретные разрешения»: и так, и так,
+но чаще на первую. Механика проверки — `AccessibilityManager.getEnabledAccessibilityServiceList()`
+и/или `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, то есть приложение видит **список включённых
+служб вместе с именами пакетов** ([Mobile Tracker](https://support.mobile-tracker-free.com/hc/en-us/articles/28700963753756-Banking-Apps-Detect-Android-Accessibility-Services),
+[разбор на law.stackexchange](https://law.stackexchange.com/questions/105851/banking-app-locks-disabled-people-out-of-their-application-accessibility-enforc)).
+Известны две логики: «любая активная служба доступа, кроме системных» (так делают банки и
+платёжные приложения — от этого страдают и реально нужные людям службы вроде Read Aloud, и
+Bitwarden/ESET в списках жалоб) и чёрный список по пакетам/классам. Разрешения на хранилище,
+уведомления и прочее таких блокировок не вызывают. Для нас важно, что служба у нас **опциональна**:
+без неё остаются будильник, две джобы, foreground-сервис и «Автозапуск» MIUI, а `Guard.check(...,
+"a11y", rearm=false)` спроектирован так, что отсутствие службы ничего не ломает.
+
+### Ключи Syncthing на /sdcard: что нашлось в `Documents-Connect`
+
+Симлинк `files/Documents-Connect` → `/sdcard/Documents/Connect` (это `HomeSetup.ensureSymlink`) —
+удобство, и оно же показывает две вещи:
+
+- Комплектов ключей на устройстве **три**: `Documents/Connect/syncthing/` (02:52),
+  `Documents/Connect/syncthing-config/` (07:41) и `files/.local/state/syncthing/` (тот, что
+  породил голый запуск). Разные `key.pem` = разные ID = шары расходятся. Рабочим считается тот,
+  на который смотрит `connect-env.sh` (`ST_CONF`); остальные — только после сверки ID с тем,
+  что добавлен на второй машине. `bin/syncthing-status` печатает все найденные и `<myID>`,
+  а если его в конфиге нет — тянет `myID` из GUI-API (`/rest/system/status`), а failing that —
+  хэш `cert.pem`.
+- `key.pem` на общем хранилище читается любым приложением с доступом к файлам, тогда как
+  документация требует хранить ключ приватно ([syncthing-config](https://docs.syncthing.net/users/config.html)).
+  Отдельных флагов «ключ в другом месте» у `serve` нет, поэтому выход — весь дом во внутренних
+  данных; делается это drop-in-ом `bin/syncthing-local.sh` (переопределение `ST_CONF`/`ST_DATA`) и
+  переносом файлов: `config.xml` при этом остаётся редактируемым через
+  `Documents-Connect/syncthing-config/` (сначала — по симлинку, после переноса — копированием).
+
+### Надзор за дочерними процессами: reap и счётчик (v39)
+
+Раньше `drain()` дочитывал pipe до EOF, но `waitFor()` не звал — мёртвый ребёнок оставался в
+таблице процессов, а Android считает их по cgroup приложения (см. выше). Теперь и в `FrpService`,
+и в `SshdService` после EOF идёт явный `waitFor()`, `kill()` тоже собирает процесса, и заведён
+счётчик `spawned/reaped` → `liveChildren()`. Число живых детей публикуется в `state.frp`/`state.sshd`
+и попадает в `Guard.diag()` («детей: frp=2 sshd=1»), а `Hardening.selfProcessCount()` дополнительно
+считает процессы своего uid по `/proc` — это и есть расход по лимиту ~32, который без
+`WRITE_SECURE_SETTINGS`/shell не поднять.
 
 ## 📋 ToDo (по приоритету)
 

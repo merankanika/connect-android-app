@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();try{updateUI();uiH.removeCallbacks(uiTick);uiH.postDelayed(uiTick,2000);}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();try{uiH.removeCallbacks(uiTick);}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v38 — FRP + SSH + SOCKS5 + надзор за bin/"); log("──────────────────────────────");
+        log("Connect v39 — FRP + SSH + SOCKS5 + надзор за bin/"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);

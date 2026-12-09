@@ -13,7 +13,11 @@ public class ConnectAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         CrashGuard.install(this);
         AccessibilityServiceInfo i = new AccessibilityServiceInfo();
-        i.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        // TYPE_ANNOUNCEMENT — единственный «ни о чём»: служба не подписывается на смену окон и
+        // содержимое интерфейса других приложений. Нам события не нужны вовсе — вотчдог крутится
+        // своим Handler-циклом ниже. Это и приватнее, и меньше похоже на автоматизатор/троянца
+        // для банковских приложений, которые проверяют включённые службы доступности.
+        i.eventTypes = AccessibilityEvent.TYPE_ANNOUNCEMENT;
         i.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
         i.notificationTimeout = 100;
         setServiceInfo(i);

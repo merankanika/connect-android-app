@@ -1,67 +1,104 @@
-# `bin/` — утилиты и «пакеты»
+# `bin/` — утилиты, «пакеты» и запуск сторонних демонов
 
-Каталог-зеркало того, что на устройстве лежит в `files/bin/` (домашняя папка приложения,
-она же CWD SSH-сессии). Идея простая: `bin/` — это хранилище инструментов, а механизм
-«установки» — обычная выгрузка файла по SFTP. Дальше из этого вырастает пакетный менеджер
-(список пакетов + версии + sha256 + кнопки «обновить»), но и без него уже работает.
+Каталог-зеркало того, что на устройстве лежит в `files/bin/` (домашняя папка приложения, она же
+CWD SSH-сессии). Идея: `bin/` — хранилище инструментов, «установка» = выгрузка по SFTP, а
+исполняемые биты приложение чинит само (`HomeSetup.ensureBinExecutable`). Отсюда вырастает
+пакетный менеджер (манифест + версии + sha256), но и без него механизм уже рабочий.
 
 ## Что откуда берётся
 
 | Что | Кто пишет | Примечание |
 |---|---|---|
-| `bin/busybox`, `bin/curl`, `bin/sslocal`, `bin/syncthing` … | человек (SFTP из этого каталога) | бинарники под `arm64-v8a` / `armeabi-v7a` |
-| `bin/myip`, `bin/profile.sh`, `bin/bb` | **приложение** (`BusyboxSetup`) | перезаписываются при смене `SETUP_VERSION`, руками их править бессмысленно |
-| `bin/connect-env.sh`, `bin/syncthing-*` | человек, источник — эта папка | общие пути и управление Syncthing |
-| `files/startup/NN-имя.sh` | человек, шаблон в `bin/startup/` | автозапуск, порядок задаёт `NN` |
+| `syncthing-bin`, `busybox*`, `curl`, `sslocal*` | человек (SFTP из этой папки) | бинарники под `arm64-v8a` / `armeabi-v7a` |
+| `syncthing` (раннер), `connect-env.sh`, `syncthing-start\|stop\|restart\|status` | человек, источник — эта папка | управление Syncthing |
+| `myip`, `sysinfo`, `profile.sh`, `bb` | **приложение** (`BusyboxSetup`) | перезаписываются при смене `SETUP_VERSION`, руками править бессмысленно |
+| `startup/01-syncthing.sh` | человек, шаблон отсюда → в `files/startup/` | автозапуск; порядок задаёт цифровой префикс |
 
-Исполняемые биты приложение чинит само (`HomeSetup.ensureBinExecutable`) — после выгрузки
-по SFTP файлы приходят без `+x`, и без этого шага скрипт бы просто не запускался.
+## Раннер и бинарник — почему это разные файлы
 
-## Как это запускается
-
-1. FRP-сервис поднимается → `HomeSetup.runStartupScripts()` проходит по `files/startup/`
-   в алфавитном порядке и стартует каждый файл **отдельным процессом**, не дожидаясь завершения.
-2. Рабочий каталог — `files/` (как в SSH-сессии), окружение: `CONNECT_HOME`, `CONNECT_BIN`,
-   `CONNECT_CONF`, `CONNECT_STARTUP`, `HOME`, `TMPDIR`, `PATH=$CONNECT_BIN:…`.
-3. Прямой `execve` не удался (CRLF в shebang → `ENOEXEC`, кривой interpreter) — повторяется
-   через `/system/bin/sh <файл>`.
-4. Весь вывод каждого прогона — в `files/startup.log` с метками времени. Он же попадает
-   в отчёт «💾 лог», так что «почему не стартует» видно без adb.
-5. Раз в минуту `FrpService` зовёт `runStartupScriptsThrottled()` — это надзор: упал Syncthing,
-   его догонит следующий прогон. Чтобы надзор не множил процессы, `syncthing-start` идемпотентен
-   (смотрит в `st.pid`).
-
-## Syncthing: три вещи, которые надо знать
-
-- **Пути — часть идентичности.** `--config`/`--data` задают, где лежат `key.pem`/`cert.pem`.
-  Запустить с другими путями — значит получить **новый ID устройства**, и все расшаренные
-  папки на других машинах отвалятся. Поэтому пути живут только в `connect-env.sh`.
-- Конфиг — в `/sdcard/Documents/Connect/syncthing-config` (править руками), база индексов —
-  во внутренних данных (`files/syncthing-data`): там быстрее и медиа-сканер не цепляется.
-- UI слушает `127.0.0.1:8384`. Извне — через уже поднятый FRP-туннель (проброс на
-  `remotePort`) либо через SOCKS5: `chromium --proxy-server=socks5://127.0.0.1:<порт>`,
-  если браузер на самом телефоне.
-
-## Управление
-
-```sh
-sh $CONNECT_HOME/bin/syncthing-start      # поднять (если не жив)
-sh $CONNECT_HOME/bin/syncthing-status      # пути, pid, ID, последние ERR/WRN
-sh $CONNECT_HOME/bin/syncthing-stop         # TERM, потом KILL через 10 c
-sh $CONNECT_HOME/bin/syncthing-restart
+```
+files/bin/syncthing-bin   # настоящий бинарник
+files/bin/syncthing       # скрипт: подставляет --config/--data и exec-ит бинарник
 ```
 
-Автозапуск — файлом `files/startup/01-syncthing.sh` (шаблон в `bin/startup/`).
+Голый `syncthing` без флагов берёт домашний каталог по умолчанию
+(`$HOME/.local/state/syncthing`) и при первом запуске **создаёт там новые key.pem/cert.pem**,
+то есть новое устройство с другим ID. Один забытый флаг — и папки расшарены уже не туда, а
+выглядит это как «Syncthing не работает». Раннер paths не даёт разойтись: подставляет
+`--config`/`--data` из `connect-env.sh`, не дублирует их, если ты передал сам, а без
+аргументов запускает `serve`. Если `syncthing-bin` окажется скриптом (начинается с `#!`) —
+раннер остановится, чтобы не запускать самого себя.
+
+```sh
+sh bin/syncthing serve --no-browser      # как обычно
+sh bin/syncthing paths                   # куда он реально смотрит
+bin/syncthing-status                     # pid, myID, все найденные ключи, слушатели, ERR/WRN
+bin/syncthing-start / -stop / -restart   # идемпотентный старт (нужен для надзора)
+```
+
+## Пути и приватность ключа
+
+По умолчанию (`connect-env.sh`):
+
+- `ST_CONF=/sdcard/Documents/Connect/syncthing-config` — `config.xml` **+ key.pem/cert.pem** тут,
+  чтобы править конфиг из файлового менеджера и чтобы он был доступен, когда SSH не поднялся;
+- `ST_DATA=files/syncthing-data` — база индексов во внутренних данных (быстрее, не будит
+  медиа-сканер);
+- `ST_UI=127.0.0.1:8384`.
+
+Минус этого компромисса: `key.pem` на общем хранилище читается любым приложением с доступом к
+файлам, а документация Syncthing требует хранить ключ приватно
+([syncthing-config](https://docs.syncthing.net/users/config.html)); `syncthing-status` об этом
+напоминает, если видит ключ в `/storage`. Отдельных флагов «ключ в другом месте» у `serve` нет,
+так что вариант — весь дом во внутренних данных. Делается это drop-in файлом, чтобы не переписывать
+скрипты:
+
+```sh
+# files/bin/syncthing-local.sh
+ST_CONF="$CONNECT_HOME/syncthing-config"
+ST_DATA="$CONNECT_HOME/syncthing-data"
+```
+
+```sh
+bin/syncthing-stop
+mkdir -p files/syncthing-config
+cp -p /sdcard/Documents/Connect/syncthing-config/{key.pem,cert.pem,config.xml,https-*.pem} files/syncthing-config/
+bin/syncthing-start && bin/syncthing-status      # ID обязан остаться прежним
+```
+
+(Симлинк `files/Documents-Connect` → `/sdcard/Documents/Connect` уже есть, так что до переноса
+одно и то же видно с двух путей — это нормально, а не две копии.)
+
+## Как это автозапускается и кто за этим следит
+
+1. FRP-сервис стартует → `HomeSetup.runPass()` проходит по `files/startup/` по алфавиту и запускает
+   каждый файл отдельным процессом, не дожидаясь завершения.
+2. Рабочий каталог — `files/` (тот же, что у SSH-сессии), окружение: `CONNECT_HOME`, `CONNECT_BIN`,
+   `CONNECT_CONF`, `CONNECT_STARTUP`, `HOME`, `TMPDIR`, `PATH=$CONNECT_BIN:…`.
+3. Прямой `execve` не удался (CRLF в shebang → `ENOEXEC`) — повтор через `/system/bin/sh <файл>`;
+   файл без `+x` (так и приходит из SFTP: 0644) получает бит на месте.
+4. Весь вывод прогонов — в `files/startup.log` с метками времени; он же попадает в отчёт «💾 лог»,
+   то есть «почему не стартует» видно без adb.
+5. Раз в минуту `FrpService` зовёт `runStartupScriptsThrottled()` — это и есть надзор: упал
+   Syncthing, следующий прогон его поднимет. Идемпотентность старта (pid-файл + `kill -0`)
+   гарантирует, что надзор не множит процессы.
+
+## Про «phantom processes» и почему хитрить бессмысленно
+
+Android 12+ следит не за «моими детьми», а за **количеством процессов в cgroup приложения**:
+лимит ~32, при превышении лишние убиваются. Поэтому `nohup`, двойной fork и перепривязка к `init`
+от этого не спасают — спасает только поднять лимит (`WRITE_SECURE_SETTINGS` или shell) либо не
+плодить процессы. `Hardening.noAdbChecklist()` в приложении печатает, сколько своих процессов мы
+сейчас занимаем, — это единственное, что по-лезно смотреть без adb.
 
 ## Задел под пакетный менеджер
 
-Чтобы это перестало быть ручной вознёй, следующий шаг — манифест в `Documents/Connect/packages.conf`:
+Следующий шаг — манифест `Documents/Connect/packages.conf`:
 
 ```
-syncthing   https://github.com/syncthing/syncthing/releases/download/v2.1.7/syncthing-v2.1.7-linux-arm64.tar.gz   sha256=…   start=syncthing-start
+syncthing  https://github.com/syncthing/syncthing/releases/download/v2.1.7/…-linux-arm64.tar.gz  sha256=…  start=syncthing-start
 ```
 
-и один механизм: скачать по SOCKS5/туннелю → проверить sha256 → уложить в `files/bin/`
-(c учётом ABIs: `arm64-v8a` / `armeabi-v7a`) → `chmod +x` → прогнать `startup/`. Плюс
-версии в `files/bin/.versions`, чтобы «обновить всё» было чем считать. Пока же `bin/` —
-просто каталог, и это честно: никакого «менеджера» в приложении ещё нет.
+и один конвейер: скачка по своему же SOCKS5/туннелю → sha256 → раскладка в `files/bin/` по ABI →
+`+x` → запись в `startup/`. Плюс `files/bin/.versions`, чтобы «обновить всё» было чем считать.
+Механизм запуска и надзора уже есть — не хватает только менеджера версий.

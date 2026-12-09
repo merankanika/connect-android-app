@@ -197,6 +197,9 @@ public class Guard {
           .append(" bucket=").append(bucketName(bucket(ctx)));
         sb.append(" | ").append(procLine(ctx, Wanted.STATE_FRP, "frpc", FrpService.frpcAlive));
         sb.append(" | ").append(procLine(ctx, Wanted.STATE_SSHD, "sshd-lite", SshdService.processAlive));
+        sb.append(" | детей: frp=").append(Wanted.get(ctx, Wanted.STATE_FRP, "kids", "?"))
+          .append(" sshd=").append(Wanted.get(ctx, Wanted.STATE_SSHD, "kids", "?"))
+          .append(" (syncthing: bin/syncthing-status)");
         Map<String, String> g = Wanted.state(ctx, STATE);
         sb.append(" | страж проверял: ").append(age(g.get("ts"))).append(" назад [" + g.get("from") + "]");
         return sb.toString();

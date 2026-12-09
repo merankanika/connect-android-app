@@ -1,0 +1,33 @@
+#!/system/bin/sh
+# syncthing — раннер, а не бинарник. Настоящий бинарник должен лежать рядом как syncthing-bin.
+#
+# Зачем это нужно: Syncthing без --config/--data берёт домашний каталог ($HOME/.local/state/syncthing)
+# и при первом запуске СОЗДАЁТ там ключи, то есть новое «устройство» с новым ID. Один забытый
+# флаг — и папки расшарены уже не туда. Раннер подставляет пути всегда, поэтому и из SSH,
+# и из скрипта автозапуска попадает в одну и ту же конфигурацию.
+. "$(dirname "$0")/connect-env.sh"
+
+if [ ! -x "$ST_BIN_REAL" ]; then
+  echo "нет исполняемого $ST_BIN_REAL"
+  echo "  переименуй бинарник:  mv $CONNECT_BIN/syncthing $CONNECT_BIN/syncthing-bin   (и chmod +x)"
+  exit 1
+fi
+# защита от рекурсии: если syncthing-bin оказался копией этого же скрипта
+head=$(head -c 2 "$ST_BIN_REAL" 2>/dev/null)
+if [ "$head" = "#!" ]; then
+  echo "подозрение: $ST_BIN_REAL — это скрипт, а не бинарник (начинается с «#!»)."
+  echo "  иначе этот раннер будет запускать сам себя. Проверь, что переименовал именно бинарник."
+  exit 1
+fi
+
+args="$*"
+case " $args " in
+  *" --config "*|*" --config="*) ;;
+  *) set -- "$@" --config="$ST_CONF" ;;
+esac
+case " $args " in
+  *" --data "*|*" --data="*) ;;
+  *) set -- "$@" --data="$ST_DATA" ;;
+esac
+if [ -z "$args" ]; then set -- serve "$@"; fi
+exec "$ST_BIN_REAL" "$@"

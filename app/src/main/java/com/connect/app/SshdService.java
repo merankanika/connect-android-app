@@ -12,6 +12,10 @@ public class SshdService extends Service {
     private final Object lock=new Object();
     private final FrpService.Backoff backoff=new FrpService.Backoff();
     private volatile boolean wdRunning=false; private Thread wdThread;
+    private static final java.util.concurrent.atomic.AtomicInteger spawned=new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger reaped=new java.util.concurrent.atomic.AtomicInteger();
+    /** Живые sshd-lite (плюс по шеллу на сессию) — то же следствие phantom-учёта, что и в FrpService. */
+    public static int liveChildren(){int n=spawned.get()-reaped.get();return n<0?0:n;}
     @Override public void onCreate(){
         super.onCreate();
         CrashGuard.install(this);
@@ -101,6 +105,7 @@ public class SshdService extends Service {
             // ENV=profile.sh пробовали для автозагрузки на mksh, но это меняет вид приглашения
             // (путь пропадает из PS1) - больше не ставим, активация остаётся ". bin/profile.sh" вручную.
             sshdProcess=pb.start();
+            spawned.incrementAndGet();
             processAlive=true; backoff.started(SystemClock.elapsedRealtime()); heartbeat("SSH :"+cfg.port);
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
@@ -170,6 +175,8 @@ public class SshdService extends Service {
                 }
             }
         }catch(IOException ignored){}
+        try{p.waitFor();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}catch(Exception ignored){}
+        reaped.incrementAndGet();
     }},"sshd-drain");t.setDaemon(true);t.start();}
     /** pref + файл-дубл: флаг должен видеть и процесс :guard (см. Wanted). */
     private void pref(boolean v){
@@ -179,14 +186,14 @@ public class SshdService extends Service {
         try{ Guard.reevaluate(this); }catch(Exception e){Log.e(TAG,"guard: "+e);}
     }
     private void heartbeat(String note){
-        Wanted.patch(this,Wanted.STATE_SSHD,"alive",processAlive?"1":"0","note",note,
+        Wanted.patch(this,Wanted.STATE_SSHD,"alive",processAlive?"1":"0","note",note,"kids",String.valueOf(liveChildren()),
             "pid",String.valueOf(android.os.Process.myPid()));
     }
     private void kill(){
         processAlive=false;
         if(sshdProcess==null)return;
         try{sshdProcess.destroy();final java.lang.Process p=sshdProcess;
-            new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}p.destroyForcibly();}}).start();}
+            new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}try{p.destroyForcibly();p.waitFor();reaped.incrementAndGet();}catch(Exception ignored2){}}},"sshd-reap").start();}
         catch(Exception e){Log.e(TAG,"kill: "+e);}
         sshdProcess=null;
     }
