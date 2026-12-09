@@ -23,7 +23,12 @@ CURL=""
 [ -z "$CURL" ] && command -v curl >/dev/null 2>&1 && CURL=curl
 
 echo "== ID этого устройства =="
-if [ -n "$CURL" ]; then
+# --device-id печатает ID без запуска сервиса и без сети: нужен только бинарник и путь к ключу
+# (флаги подставляет раннер). REST — запасной путь.
+did=$(sh "$ST_BIN" --device-id 2>/dev/null | grep -E -o '[A-Z2-7]{4,}(-[A-Z2-7]{4,}){2,}' | head -1)
+if [ -n "$did" ]; then
+  echo "  $did   (из cert.pem, через --device-id)"
+elif [ -n "$CURL" ]; then
   if [ -n "$apikey" ]; then
     st=$("$CURL" -s -m 4 -H "X-API-Key: $apikey" "http://$ST_UI/rest/system/status" 2>/dev/null)
   else
@@ -32,7 +37,7 @@ if [ -n "$CURL" ]; then
   myid=$(printf '%s' "$st" | sed -n 's:.*"myID"[^"]*"\([^"]*\)".*:\1:p' | head -1)
   echo "  ${myid:-не получен: Syncthing не запущен, морда на другом адресе или пароль не тот}"
 else
-  echo "  нечем спросить API: bin/curl отсутствует или пустой (см. «подозрительные файлы в bin/»)"
+  echo "  API недоступен: нет curl (см. «подозрительные файлы в bin/»), и --device-id ничего не вернул"
 fi
 fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
 [ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (это НЕ ID, но отличает один комплект ключей от другого)"
