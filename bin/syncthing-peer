@@ -142,24 +142,52 @@ case "$cmd" in
 
   folder)
     FID=$1; PATH_=$2; shift 2 2>/dev/null || true
-    [ -n "$FID" ] && [ -n "$PATH_" ] || { echo "folder <id> <путь> [ID устройства ...]"; exit 1; }
+    [ -n "$FID" ] && [ -n "$PATH_" ] || { echo "folder <id> <путь> [ID устройства ...] [--type=...] [--ignore-delete]"; exit 1; }
     case "$FID" in *[!A-Za-z0-9-]*) echo "id папки '$FID': только буквы, цифры, дефис"; exit 1;; esac
     case "$PATH_" in /*) ;; *) echo "путь должен быть абсолютным: $PATH_"; exit 1;; esac
-    [ -d "$PATH_" ] || echo "  каталога $PATH_ ещё нет — syncthing его не создаст сам: mkdir -p"
+    TYPE=sendreceive; IG=false; FORCE=""; IDS=""
+    for a in "$@"; do
+      case "$a" in
+        --type=*) TYPE=${a#--type=} ;;
+        --ignore-delete) IG=true ;;
+        --force) FORCE=1 ;;
+        *) IDS="$IDS $a" ;;
+      esac
+    done
+    case "$TYPE" in
+      sendonly|receiveonly|receiveencrypted|sendreceive) ;;
+      *) echo "не знаю тип папки '$TYPE': sendonly | receiveonly | receiveencrypted | sendreceive"; exit 1;;
+    esac
+    # Разделитель между "это чей-то ID" и "это путь, который нельзя расшаривать".
+    CONF_PARENT=$(dirname "$ST_CONF"); STORE_PARENT=$(dirname "$CONNECT_CONF")
+    case "$PATH_" in
+      /|/storage|/storage/emulated|/storage/emulated/0|/storage/emulated/0/Documents|"$STORE_PARENT")
+        echo "      $PATH_ — корень хранилища или его родитель: расшарить его значит отдать"
+        echo "      Syncthing весь диск. Нужна конкретная папка, например $CONNECT_CONF/packages"
+        exit 1;;
+      "$CONNECT_CONF"|"$ST_CONF"|"$CONNECT_STORE"|"$CONF_PARENT")
+        # Здесь лежат key.pem/cert.pem, config.xml и склад bin/. Syncthing удаляет на второй
+        # стороне всё, чего нет на первой, - ключи и конфиг уедут вместе с остальным.
+        echo "      $PATH_ — папка с ключами, конфигом или складом. Расшаривать её нельзя:"
+        echo "      вторая сторона сможет удалить config.xml, key.pem и store/ одним лишним"
+        echo "      сканом. Для пакетов есть $CONNECT_CONF/packages; нужно именно это - --force"
+        [ -n "$FORCE" ] || exit 1;;
+    esac
     DEV=""
-    for d in $@ ""; do
-      [ -n "$d" ] || continue
-      case "$d" in *[!A-Z2-7-]*) echo "не похоже на ID: $d"; exit 1;; esac
+    for d in $IDS; do
+      case "$d" in *[!A-Z2-7-]*) echo "не похоже на ID устройства: $d"; exit 1;; esac
       DEV="$DEV{\"deviceID\":\"$d\"},"
     done
-    [ -n "$DEV" ] || { echo "не у кого спрашивать папку: добавь ID второй стороны (или сначала sh bin/syncthing-peer add <ID>)"; exit 1; }
+    [ -n "$MYID" ] && DEV="$DEV{\"deviceID\":\"$MYID\"},"
     DEV=${DEV%,}
-    j='{"id":"'"$FID"'","label":"'"$(json_escape "$FID")"'","path":"'"$(json_escape "$PATH_")"'","type":"sendreceive","devices":['"$DEV"']}'
-    echo "создаю папку $FID -> $PATH_"
+    j='{"id":"'"$FID"'","label":"'"$(json_escape "$FID")"'","path":"'"$(json_escape "$PATH_")"'","type":"'"$TYPE"'","ignoreDelete":'"$IG"',"devices":['"$DEV"']}'
+    echo "создаю папку $FID -> $PATH_ (type=$TYPE, ignoreDelete=$IG)"
+    [ "$TYPE" = sendreceive ] && echo "  напомину: sendreceive принимает изменения с обеих сторон, то есть"
+    [ "$TYPE" = sendreceive ] && echo "  удаление файла на компьютере удалит его и здесь. Для пакетов с"
+    [ "$TYPE" = sendreceive ] && echo "  телефона обычно хотят receiveonly (телефон только принимает)."
     say "$(api POST /rest/config/folders "$j")"
     summary
     ;;
-
   *)
     echo "не знаю команды '$cmd'"; echo "покажу так:  sh bin/syncthing-peer show"; exit 1;;
 esac
