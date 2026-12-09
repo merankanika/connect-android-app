@@ -1,0 +1,101 @@
+#!/system/bin/sh
+# ID устройства из cert.pem — без сети, без curl и без запущенного Syncthing.
+#
+# Алгоритм (https://docs.syncthing.net/dev/device-ids.html, реализация
+# https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go):
+#   1. DER сертификата -> SHA-256 -> 32 байта;
+#   2. base32 (алфавит A-Z2-7), дополнение '=' отбрасываем -> 52 символа;
+#   3. 4 группы по 13 символов, каждой дописывается контрольный символ Luhn mod 32;
+#   4. показываются группы по 7 символов через дефис.
+#
+# Всё на чистом sh и без fork в циклах: ни tr, ни awk, ни cut на символ — в $CONNECT_BIN лежат
+# битые заглушки applet'ov, и звать их по имени значит получить «vi: inaccessible or not found»
+# посреди нормального отчёта. Перемены основного кода в верхнем регистре, у помощников в
+# нижнем: иначе luhn затирает счётчик внешнего цикла, и это выглядит как «проверка прошла на
+# первой группе и остановилась».
+
+ALX="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] && . "$_e"
+
+# sub STR START LEN -> RE
+sub() { S=$1; K=$2; E=$3; RE=""
+  while [ "$K" -gt 1 ]; do S=${S#?}; K=$((K - 1)); done
+  while [ "$E" -gt 0 ]; do RE="$RE${S%"${S#?}"}"; S=${S#?}; E=$((E - 1)); done; }
+
+# charat IDX -> C
+charat() { T=$ALX; N=$1
+  while [ "$N" -gt 0 ]; do T=${T#?}; N=$((N - 1)); done
+  C=${T%"${T#?}"}; }
+
+# idxof CHAR -> I (-1 если не из алфавита)
+idxof() { case $1 in
+    A) I=0;;  B) I=1;;  C) I=2;;  D) I=3;;  E) I=4;;  F) I=5;;  G) I=6;;  H) I=7;;
+    I) I=8;;  J) I=9;;  K) I=10;; L) I=11;; M) I=12;; N) I=13;; O) I=14;; P) I=15;;
+    Q) I=16;; R) I=17;; S) I=18;; T) I=19;; U) I=20;; V) I=21;; W) I=22;; X) I=23;;
+    Y) I=24;; Z) I=25;; 2) I=26;; 3) I=27;; 4) I=28;; 5) I=29;; 6) I=30;; 7) I=31;;
+    *) I=-1;;
+  esac; }
+
+# luhn GROUP13 -> CHK   (Luhn mod N: N=32, factor=2, удваиваем каждую вторую слева, с нуля)
+luhn() { G=$1; SUM=0; K=0
+  while [ "$K" -lt 13 ]; do
+    ch=${G%"${G#?}"}; G=${G#?}
+    idxof "$ch"
+    [ "$I" -ge 0 ] || { echo "luhn: '$ch' не из base32" >&2; return 1; }
+    if [ $((K % 2)) -eq 1 ]; then d=$((I * 2)); I=$(( (d % 32) + (d / 32) )); fi
+    SUM=$((SUM + I)); K=$((K + 1))
+  done
+  charat $(( (32 - (SUM % 32)) % 32 )); CHK=$C; }
+
+if [ "$1" = "--self-test" ]; then            # контрольный вектор из документации
+  D52="MFZWI3DBONSGYYLTMRWGC43ENRQXGZDMMFZWI3DBONSGYYLTMRWA"; GOT=""
+  Q=0
+  while [ "$Q" -lt 4 ]; do
+    sub "$D52" $((Q * 13 + 1)) 13
+    luhn "$RE"; GOT="$GOT$CHK"; Q=$((Q + 1))
+  done
+  [ "$GOT" = "C5PD" ] && { echo "self-test: OK (контрольные символы C5PD)"; exit 0; }
+  echo "self-test: ПРОВАЛ, получили $GOT, ждём C5PD"; exit 1
+fi
+
+CERT=$1
+[ -n "$CERT" ] || CERT="${ST_CONF:-/storage/emulated/0/Documents/Connect/syncthing-config}/cert.pem"
+[ -r "$CERT" ] || { echo "не читаю $CERT"; exit 1; }
+command -v base64    >/dev/null 2>&1 || { echo "нет base64 — не развернуть PEM в DER"; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || { echo "нет sha256sum"; exit 1; }
+
+HEX=$(sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$CERT" | sed '1d;$d; /^-----/d' |
+      base64 -d 2>/dev/null | sha256sum | sed 's/ .*//')
+[ ${#HEX} -eq 64 ] || { echo "SHA-256 от DER не получен — $CERT не PEM-сертификат?"; exit 1; }
+
+B32=""; V=0; NB=0; H=$HEX
+while [ -n "$H" ]; do
+  hc=${H%"${H#?}"}; H=${H#?}
+  case $hc in
+    0) X=0;; 1) X=1;; 2) X=2;; 3) X=3;; 4) X=4;; 5) X=5;; 6) X=6;; 7) X=7;;
+    8) X=8;; 9) X=9;; a|A) X=10;; b|B) X=11;; c|C) X=12;; d|D) X=13;; e|E) X=14;; f|F) X=15;;
+    *) echo "странный hex '$hc'"; exit 1;;
+  esac
+  V=$((V * 16 + X)); NB=$((NB + 4))
+  while [ "$NB" -ge 5 ]; do
+    charat $(((V >> (NB - 5)) & 31)); B32="$B32$C"
+    NB=$((NB - 5)); V=$((V & ((1 << NB) - 1)))
+  done
+done
+while [ ${#B32} -lt 52 ]; do                 # остаток дополняется нулями, как в base32
+  charat $(((V << (5 - NB)) & 31)); B32="$B32$C"; V=0; NB=0
+done
+
+FULL=""; Q=0
+while [ "$Q" -lt 4 ]; do
+  sub "$B32" $((Q * 13 + 1)) 13
+  G13=$RE
+  luhn "$G13"; FULL="$FULL$G13$CHK"; Q=$((Q + 1))
+done
+IDV=""; R=$FULL
+while [ -n "$R" ]; do
+  sub "$R" 1 7
+  IDV="$IDV${IDV:+-}$RE"
+  K=0; while [ "$K" -lt 7 ] && [ -n "$R" ]; do R=${R#?}; K=$((K + 1)); done
+done
+echo "$IDV"

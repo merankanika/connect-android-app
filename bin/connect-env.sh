@@ -21,6 +21,14 @@ CONNECT_STORE=${CONNECT_STORE:-$CONNECT_CONF/store}
 ST_CONF=${ST_CONF:-$CONNECT_CONF/syncthing-config}
 ST_DATA=${ST_DATA:-$CONNECT_HOME/syncthing-data}
 ST_LOGDIR=${ST_LOGDIR:-$ST_DATA/logs}
+# curl и apikey: в bin/curl может лежать нулевой файл (классика этой платформы), поэтому
+# проверяем размер, а не только -x; и пробуем системный как запасной.
+if [ -s "$CONNECT_BIN/curl" ]; then CURLPATH="$CONNECT_BIN/curl"
+else command -v curl >/dev/null 2>&1 && CURLPATH=curl; fi
+export CURLPATH
+APIKEY=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$ST_CONF/config.xml" 2>/dev/null | head -1)
+export APIKEY
+
 # syncthing-bin — настоящий бинарник; syncthing — скрипт-раннер, подставляющий пути.
 # Разделение принципиальное: голый бинарник без --config/--data берёт ~/.local/state/syncthing
 # и генерирует НОВЫЙ ID устройства, с которым расшаренные папки расходятся.

@@ -12,17 +12,22 @@
 set -e
 cd "$(dirname "$0")/.."
 OUT=dist/connect-bootstrap.sh
-FILES="bin/connect-env.sh bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
+FILES="bin/connect-env.sh bin/syncthing-id bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
        bin/syncthing-status bin/syncthing-restart bin/connect-backup bin/syncthing-set-password
        startup/01-syncthing.sh"
-for f in $FILES; do
-  grep -v '^[[:space:]]*#' "$f" | grep -q '<<' && { echo "$f: heredoc на телефоне не пишет файл, см. bin/README.md" >&2; exit 1; }
-  CR=$(printf '\r'); grep -q "$CR" "$f" && { echo "$f: CRLF, на Android ломает shebang" >&2; exit 1; }
-done
-python3 - "$OUT" <<'PY'
-import sys
+python3 - "$OUT" $FILES <<'PY'
+import sys, re
 out = sys.argv[1]
-files = """bin/connect-env.sh bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
+HD = re.compile(r'<<[-~]?["\']?[A-Za-z0-9_]')      # настоящий heredoc: без пробела после <<
+for f in sys.argv[2:]:
+    b = open(f, 'rb').read()
+    body = '\n'.join(l for l in b.decode('utf-8').split('\n') if not l.lstrip().startswith('#'))
+    if HD.search(body):
+        sys.exit(f"{f}: heredoc на телефоне не пишет файл (mksh и /data/local), см. bin/README.md")
+    if b'\r' in b:
+        sys.exit(f"{f}: CRLF — на Android ломает shebang")
+FILES = sys.argv[2:]
+files = """bin/connect-env.sh bin/syncthing-id bin/web bin/wget bin/syncthing bin/syncthing-start bin/syncthing-stop
 bin/syncthing-status bin/syncthing-restart bin/connect-backup bin/syncthing-set-password
 startup/01-syncthing.sh""".split()
 CH = 64  # байт исходника на одну строку -> ~256 символов escape

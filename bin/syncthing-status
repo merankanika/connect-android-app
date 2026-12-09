@@ -1,8 +1,10 @@
 #!/system/bin/sh
 _e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e — доли его из репозитория (bin/connect-env.sh), без него пути не определить"; exit 1; }; . "$_e"
 
-# Ни tr, ни awk, ни sha256sum-через-PIPE не из PATH: в $CONNECT_BIN лежат битые заглушки
-# busybox-applet'ов (tr, time, timeout, ...), они перекрывают настоящие утилиты toybox.
+# Только sed/head/grep/cut: tr и awk из PATH в Android — это либо отсутствующий awk, либо битые
+# 87-байтовые заглушки applet'ov из bin/. Отчёт ниже читается глазами, парсеры простые и тупые.
+
+CF="$ST_CONF/config.xml"
 
 echo "== пути, которые использует раннер =="
 sh "$ST_BIN" paths 2>&1 | sed 's/^/  /'
@@ -15,36 +17,49 @@ else
 fi
 ps -A 2>/dev/null | grep '[s]yncthing' | sed 's/^/  ps: /'
 
-# myID в config.xml не хранится — он выводится из сертификата. Единственный честный источник —
-# GUI-API /rest/system/status. Если на морду поставлен пароль, REST требует apikey из конфига.
-apikey=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$ST_CONF/config.xml" 2>/dev/null | head -1)
-CURL=""
-[ -x "$CONNECT_BIN/curl" ] && [ -s "$CONNECT_BIN/curl" ] && CURL="$CONNECT_BIN/curl"
-[ -z "$CURL" ] && command -v curl >/dev/null 2>&1 && CURL=curl
-
 echo "== ID этого устройства =="
-# --device-id печатает ID без запуска сервиса и без сети: нужен только бинарник и путь к ключу
-# (флаги подставляет раннер). REST — запасной путь.
-did=$(sh "$ST_BIN" --device-id 2>/dev/null | grep -E -o '[A-Z2-7]{4,}(-[A-Z2-7]{4,}){2,}' | head -1)
-if [ -n "$did" ]; then
-  echo "  $did   (из cert.pem, через --device-id)"
-elif [ -n "$CURL" ]; then
-  if [ -n "$apikey" ]; then
-    st=$("$CURL" -s -m 4 -H "X-API-Key: $apikey" "http://$ST_UI/rest/system/status" 2>/dev/null)
-  else
-    st=$("$CURL" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null)
+# Собственный ID не хранится в config.xml — он вычисляется из cert.pem (bin/syncthing-id),
+# поэтому работает даже без curl и без запущенного Syncthing.
+MYID=$(sh "$CONNECT_BIN/syncthing-id" "$ST_CONF/cert.pem" 2>&1)
+case "$MYID" in
+  '') echo "  syncthing-id промолчал" ;;
+  *[!A-Z2-7-]*) echo "  не вычислен: $MYID" ;;
+  *) echo "  $MYID   (из $ST_CONF/cert.pem)"
+     if [ -f "$CF" ] && grep -q "id=\"$MYID\"" "$CF" 2>/dev/null; then
+       echo "  ВНИМАНИЕ: этот ID записан в конфиге как <device>, то есть телефон добавил сам"
+       echo "  себя. Чаще всего это значит, что config.xml приехал с другого устройства —"
+       echo "  и папки в нём расшарены тоже не тем."
+     fi ;;
+esac
+# сверка с двумя живыми источниками: CLI-флаг и API запущенного экземпляра
+RAW=$(sh "$ST_BIN" --device-id 2>&1)
+DID=$(printf '%s' "$RAW" | grep -E -o '[A-Z2-7]{4,}(-[A-Z2-7]{4,}){2,}' | head -1)
+if [ -n "$DID" ]; then
+  [ "$DID" = "$MYID" ] && echo "  совпадает с syncthing --device-id" ||
+    echo "  РАСХОЖДЕНИЕ: --device-id даёт $DID, а cert.pem — $MYID"
+elif [ -n "$RAW" ]; then
+  echo "  syncthing --device-id молчит: $(printf '%s' "$RAW" | head -1)"
+fi
+if [ -n "$CURLPATH" ]; then
+  st=$( "$CURLPATH" -s -m 4 -k -H "X-API-Key: $APIKEY" "http://$ST_UI/rest/system/status" 2>/dev/null)
+  [ -n "$st" ] || st=$("$CURLPATH" -s -m 4 -k -H "X-API-Key: $APIKEY" "https://$ST_UI/rest/system/status" 2>/dev/null)
+  AID=$(printf '%s' "$st" | sed -n 's:.*"myID"[^"]*"\([^"]*\)".*:\1:p' | head -1)
+  if [ -n "$AID" ]; then
+    [ "$AID" = "$MYID" ] && echo "  совпадает с GUI-API" || echo "  РАСХОЖДЕНИЕ: API даёт $AID, а cert.pem — $MYID"
   fi
-  myid=$(printf '%s' "$st" | sed -n 's:.*"myID"[^"]*"\([^"]*\)".*:\1:p' | head -1)
-  echo "  ${myid:-не получен: Syncthing не запущен, морда на другом адресе или пароль не тот}"
-else
-  echo "  API недоступен: нет curl (см. «подозрительные файлы в bin/»), и --device-id ничего не вернул"
 fi
 fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
-[ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (это НЕ ID, но отличает один комплект ключей от другого)"
+[ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (имя, не ID; отличает один комплект ключей от другого)"
 
 echo "== устройства, записанные в этот конфиг =="
-if [ -f "$ST_CONF/config.xml" ] && grep -q '<device ' "$ST_CONF/config.xml" 2>/dev/null; then
-  sed -n 's:.*<device id="\([^"]*\)" name="\([^"]*\)".*:\1  \2:p' "$ST_CONF/config.xml" | sed 's/^/  /'
+if [ -f "$CF" ] && grep -q '<device ' "$CF" 2>/dev/null; then
+  grep '<device ' "$CF" | while read -r L; do
+    DID2=$(printf '%s' "$L" | sed -n 's/.*id="\([^"]*\)".*/\1/p')
+    NM=$(printf '%s' "$L" | sed -n 's/.*name="\([^"]*\)".*/\1/p')
+    if [ "$DID2" = "$MYID" ]; then TAG="   <- это сам телефон, так делать не надо"
+    else TAG=""; fi
+    echo "  $DID2  $NM$TAG"
+  done
 else
   echo "  ни одного <device>: синхронизировать не с кем — добавь ID второй стороны"
 fi
@@ -57,24 +72,34 @@ case "$ST_CONF" in
     echo "  требует приватности ключа; минимум — пароль на морду (sh bin/syncthing-set-password)" ;;
 esac
 
-# Сколько комплектов ключей накопилось: каждый — отдельное «устройство» в сети.
 echo "== все найденные конфигурации (разные отпечатки — разные устройства) =="
 for d in "$ST_CONF" "$CONNECT_CONF/syncthing" "$CONNECT_HOME/.local/state/syncthing"; do
   [ -d "$d" ] || continue
   f=$(sha256sum "$d/cert.pem" 2>/dev/null | cut -c1-12)
+  i2=$(sh "$CONNECT_BIN/syncthing-id" "$d/cert.pem" 2>/dev/null | head -1)
   n=$(grep -c '<device ' "$d/config.xml" 2>/dev/null); n=${n:-0}
-  echo "  ${f:-без ключа}  устройств:$n  $d"
+  echo "  ${i2:-нет ключа}  устройств:$n  $d"
 done
 
 echo "== слушатели из конфига =="
-grep -o '<address>[^<]*</address>' "$ST_CONF/config.xml" 2>/dev/null | head -6 | sed 's/^/  /'
+grep -o '<address>[^<]*</address>' "$CF" 2>/dev/null | head -6 | sed 's/^/  /'
 
 echo "== папки, которые он собирается синхронизировать =="
-if [ -f "$ST_CONF/config.xml" ] && grep -q '<folder ' "$ST_CONF/config.xml" 2>/dev/null; then
-  sed -n 's:.*<folder id="[^"]*" label="\([^"]*\)" path="\([^"]*\)".*:\1  ->  \2:p' \
-     "$ST_CONF/config.xml" | sed 's/^/  /'
-  sed -n 's:.*<folder path="\([^"]*\)" label="\([^"]*\)".*:\2  ->  \1:p' \
-     "$ST_CONF/config.xml" | sed 's/^/  /'
+if [ -f "$CF" ] && grep -q '<folder ' "$CF" 2>/dev/null; then
+  grep '<folder ' "$CF" | while read -r L; do
+    FID=$(printf '%s' "$L" | sed -n 's/.*<folder id="\([^"]*\)".*/\1/p')
+    LBL=$(printf '%s' "$L" | sed -n 's/.* label="\([^"]*\)".*/\1/p')
+    PTH=$(printf '%s' "$L" | sed -n 's/.* path="\([^"]*\)".*/\1/p')
+    TYP=$(printf '%s' "$L" | sed -n 's/.* type="\([^"]*\)".*/\1/p')
+    echo "  id=$FID  label=$LBL  type=$TYP"
+    echo "      path=$PTH"
+    case "$PTH" in
+      '') echo "      путь пустой — Syncthing подставит default (см. paths выше), а это внутренние данные приложения" ;;
+      "$CONNECT_HOME"/*|/data/data/*|/data/user/*)
+        echo "      путь внутри данных приложения: удалите приложение — и папка исчезнет. Для синка"
+        echo "      держи каталог под /storage/emulated/0/Documents/Connect" ;;
+    esac
+  done
 else
   echo "  ни одной <folder>: расшарить нечего"
 fi

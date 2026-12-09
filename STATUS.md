@@ -508,6 +508,18 @@ stderr на нулевой `syncthing`/`web`/`curl`.
 каталогам сравнивается отпечаток `cert.pem`; `awk` в отчёте склада убран (его в Android
 нет) и нулевые файлы в склад больше не копируются.
 
+Собственный ID теперь вычисляется на месте: `bin/syncthing-id` делает base32 от SHA-256
+DER-сертификата с контрольными символами Luhn mod 32
+([device-ids](https://docs.syncthing.net/dev/device-ids.html),
+[deviceid.go](https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go)) - без
+сети, без `curl` и без запущенного сервиса, на трёх fork и арифметике шелла; `--self-test`
+сверяется с примером из документации, а `syncthing-status` сравнивает результат с `--device-id`
+и GUI-API и ругается, если ID из cert.pem стоит в конфиге как `<device>` (телефон добавил сам
+себя = config.xml приехал не оттуда). Заодно статус читает `<device>` и `<folder>` по
+атрибутам, а не строгим шаблоном, и предупреждает, если путь папки лежит внутри данных
+приложения. Сборщик bootstrap проверяет heredoc регуляркой, чтобы `1 << NB` из `syncthing-id`
+не считалось heredoc.
+
 Там же появились `bin/web` и `bin/wget`: на Android сторонний бинарник не знает о резолвере netd
 (нет `/etc/resolv.conf`, DNS только через binder) — отсюда `Could not resolve host` при полностью
 живом интернете. `web` перебирает способы: SOCKS5 приложения с доменным запросом (резолвит сам

@@ -36,7 +36,8 @@ files/bin/syncthing       # скрипт: подставляет --config/--data
 ```sh
 sh bin/syncthing serve --no-browser      # как обычно
 sh bin/syncthing paths                   # куда он реально смотрит
-bin/syncthing-status                     # pid, myID, все найденные ключи, слушатели, ERR/WRN
+bin/syncthing-id [cert.pem]              # ID устройства из сертификата, без сети и без сервиса
+bin/syncthing-status                     # pid, ID, устройства и папки конфига, ключи, ERR/WRN
 bin/syncthing-start / -stop / -restart   # идемпотентный старт (нужен для надзора)
 ```
 
@@ -128,6 +129,28 @@ connect-bootstrap.sh[49]: can't create temporary file /data/local/sh69ylni.tmp: 
 надёжный способ записать текст из-под sshd-lite — `printf` с восьмеричными escape, побайтово:
 так собран `dist/connect-bootstrap.sh` (`sh tools/make-bootstrap.sh`), и сборщик отказывается
 строить, если в исходном файле встретит heredoc или CRLF.
+
+## ID устройства считается из cert.pem, и для него не нужен curl
+
+Собственный ID в `config.xml` не хранится: это base32 от SHA-256 DER-сертификата, дополненный
+контрольными символами Luhn mod 32 и разбитый на группы по семь символов
+([device-ids](https://docs.syncthing.net/dev/device-ids.html) [deviceid.go](https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go)),
+то есть производная от `cert.pem`, а не строка из конфига. У Syncthing есть флаг `--device-id`
+([syncthing#4390](https://github.com/syncthing/syncthing/pull/4390)), но он молча отказывается на
+незнакомых сборках, а REST недоступен, пока не поднят сервис и не найден рабочий `curl` - на
+телефоне, где `bin/curl` оказался нулевым, было недоступно ничего. `bin/syncthing-id` делает то же
+самое на чистом `sh`: PEM -> DER (`base64 -d`), `sha256sum`, base32 и контрольные символы; три
+fork на весь расчёт, остальное арифметика шелла.
+
+```sh
+sh bin/syncthing-id                       # ID из ST_CONF/cert.pem
+sh bin/syncthing-id --self-test           # сверка с примером из документации: ждём C5PD
+```
+
+`syncthing-status` зовёт его первым и сравнивает с `--device-id` и с GUI-API: если источники
+расходятся, это видно сразу. И если вычисленный ID стоит в конфиге как `<device id=...>`,
+статус говорит прямо: телефон добавил сам себя, а значит `config.xml` приехал с другого
+устройства и папки в нём расшарены тоже не тем.
 
 ## Как это автозапускается и кто за этим следит
 

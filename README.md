@@ -87,8 +87,9 @@ bin/                         — утилиты: что кладётся в file
 │                              (бинарник рядом называется syncthing-bin и в git не лежит —
 │                               он весит ~40 МБ: скачиваешь сам, кладёшь в files/bin/)
 ├── connect-env.sh           — один источник путей для всех скриптов (обязателен)
-├── syncthing-start|stop|restart|status
-├── busybox, curl, sslocal   — то, что удобно иметь в SSH-сессии
+├── syncthing-start|stop|restart|status|id
+│                              (id — ID устройства из cert.pem, работает без сети и без curl)
+├── busybox, curl, sslocal   — то, что удобно иметь в SSH-сессии (curl — именно в bin/, не рядом)
 startup/                     — шаблоны автозапуска: что кладётся в files/startup/
 └── 01-syncthing.sh
 ```
@@ -154,6 +155,9 @@ cert.pem**, а из них складывается ID устройства ([sy
 2. `sh connect-bootstrap.sh` → 11 файлов, права 700, и в конце сам вызывается `bin/syncthing-status`;
 3. рапорт проверяется непустотой файла (`-s`), а не кодом `chmod`: пустой файл — это
    `! bin/web пустой — не записался`, а не `+`.
+
+Частая своя же ловушка: `curl` доезжает по SFTP до `files/`, а скрипты ждут его в
+`files/bin/` - лечится одним `mv curl bin/curl`.
 
 Тот же контроль вшит в `connect-env.sh`: любой нулевой `syncthing`, `web` или `curl` в `bin/`
 вспоминается в stderr при каждом запуске скрипта. Ручной `chmod` вообще не нужен —
