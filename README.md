@@ -150,6 +150,38 @@ bin/syncthing serve --no-browser   # то же serve, но с правильны
 cat files/startup.log     # что реально произошло при автозапуске
 ```
 
+### Переустановка приложения без потерь
+
+Правило проекта: **всё ценное — на общей памяти**, `files/` считается расходным. Приложение
+можно удалить и поставить заново, и ничего не должно сломаться. Что для этого лежит в
+`Documents/Connect/`: конфиги (`frpc.toml`, `sshd.conf`, `socks5.conf`), ключ Syncthing с
+конфигом, хост-ключ sshd-lite (переехал в v40 — иначе после переустановки `REMOTE HOST
+IDENTIFICATION HAS CHANGED`), и склад инструментов `store/{bin,startup}`.
+
+Склад нужен потому, что исполнять файлы из `/storage` нельзя: рабочие `bin/` и `startup/`
+обязаны лежать в `files/`, а они стираются вместе с приложением. Копия держится на sdcard,
+и `HomeSetup.restoreFromSharedStore()` разворачивает её обратно при первом старте сервиса
+(файлы, которые генерирует само приложение — `bb`, `busybox`, `myip`, `sysinfo`,
+`profile.sh`, `libbusybox.so`, — не перекрываются, их пересоздаёт `BusyboxSetup`). Наполнение
+склада — `bin/connect-backup`, он же `bin/connect-backup` идемпотентен и копирует только
+изменившееся.
+
+```sh
+bin/connect-backup          # после того, как долил бинарники или поправил startup/
+bin/syncthing-set-password     # пароль на веб-морду: конфиг с ключом лежит на общей памяти
+```
+
+Чем это оплачено, честно: `key.pem` и `config.xml` (вместе с apikey морды) на `/sdcard`
+читаются любым приложением с доступом к файлам, а [документация Syncthing](https://docs.syncthing.net/users/config.html)
+требует хранить ключ приватно. Практический минимум — пароль на GUI (`syncthing-set-password`
+ставит его `generate`-ом, сертификат устройства не трогает, ID остаётся тот же); кто хочет
+строже — переносит дом Syncthing во внутренние данные через `bin/syncthing-local.sh`.
+
+Что всё-таки теряется при удалении: база индексов Syncthing (`files/syncthing-data`) и
+скачанные вручную утилиты до первого `connect-backup`. Индексы восстанавливаются сканированием
+расшаренных папок — при `documents=…/Documents` это минуты, а не часы; сознательно оставляем SQLite
+на внутренней памяти, потому что на FUSE-хранилище она работает хуже.
+
 Живучесть Syncthing — та же, что у frpc и sshd-lite, с одной поправкой: Android 12 считает
 «phantom»-процессы по cgroup приложения ([PhantomProcessList](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android12-release/services/core/java/com/android/server/am/PhantomProcessList.java)),
 поэтому `nohup` и двойной fork от лимита не спасают — экономим количество процессов и обязательно

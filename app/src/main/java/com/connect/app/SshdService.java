@@ -82,7 +82,7 @@ public class SshdService extends Service {
             if(!so.exists()) so=extract("libsshd.so");
             if(so==null){Log.e(TAG,"no libsshd.so");processAlive=false;backoff.died(SystemClock.elapsedRealtime());return;}
             so.setExecutable(true,false);
-            File key=new File(getFilesDir(),"ssh_host_key");
+            File key=hostKeyFile();
             if(!key.exists()||key.length()==0) genKey(key);
             File bbBin=BusyboxSetup.ensureInstalled(this);
             ProcessBuilder pb=new ProcessBuilder(so.getAbsolutePath(),
@@ -126,6 +126,31 @@ public class SshdService extends Service {
         }catch(Exception e){Log.e(TAG,"extract: "+e);return null;}
     }
     /** PKCS#8 -> PKCS#1: правильный обход TLV (тег и длина читаются раздельно на каждом шаге). */
+    /**
+     * Хост-ключ sshd-lite держим на общей памяти: при удалении приложения files/ стирается,
+     * и после установки заново клиент видит «REMOTE HOST IDENTIFICATION HAS CHANGED» — ровно то,
+     * чего пользователь просил избежать. Уже выданный ключ переезжает на новое место, а не
+     * генерируется заново, поэтому отпечаток не меняется. Некуда писать (нет разрешения на
+     * хранилище) — тихо остаёмся в files/: работает, но переустановку не переживёт.
+     */
+    private File hostKeyFile() {
+        File shared=new File(ConfigReader.getConfigDir(),"ssh_host_key");
+        File priv=new File(getFilesDir(),"ssh_host_key");
+        if(shared.exists()&&shared.length()>0) return shared;
+        if(priv.exists()&&priv.length()>0){
+            try{
+                java.io.FileInputStream in=new java.io.FileInputStream(priv);
+                java.io.FileOutputStream out=new java.io.FileOutputStream(shared);
+                byte[] buf=new byte[8192]; int n;
+                while((n=in.read(buf))>0) out.write(buf,0,n);
+                out.flush(); out.close(); in.close();
+                if(shared.length()==priv.length()){ priv.delete(); return shared; }
+            }catch(Exception e){ Log.w(TAG,"перенос host-ключа на sdcard не удался: "+e); }
+            return priv;
+        }
+        return shared;
+    }
+
     private void genKey(File f){
         try{
             KeyPairGenerator kpg=KeyPairGenerator.getInstance("RSA");kpg.initialize(2048);

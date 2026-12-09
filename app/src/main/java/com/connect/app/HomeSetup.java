@@ -27,6 +27,76 @@ public class HomeSetup {
         } catch (Exception e) { Log.e(TAG, "ensureSymlink: " + e); }
     }
 
+    /**
+     * Персистентный склад инструментов: <code>/sdcard/Documents/Connect/store/{bin,startup}</code>.
+     *
+     * Архитектурное решение пользователя: всё ценное живёт на общей памяти, чтобы «удалил
+     * приложение — поставил заново» ничего не ломало (там конфиги, ключ Syncthing и т.д.).
+     * Но исполняемые файлы обязаны лежать в files/ (из /storage исполнять нельзя), а files/
+     * при удалении стирается целиком. Отсюда склад: копия bin/ и startup/ держится на sdcard,
+     * а приложение при старте разворачивает её обратно — после чистой установки достаточно
+     * один раз включить сервис, остальное восстановится само.
+     */
+    public static File sharedStore() {
+        File dir = new File(ConfigReader.getConfigDir(), "store");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /** Файлы в bin/, которые генерирует само приложение — их нечем перекрывать со склада. */
+    private static final java.util.Set<String> APP_MANAGED = new java.util.HashSet<String>(
+        java.util.Arrays.asList("bb", "busybox", "myip", "sysinfo", "profile.sh", "libbusybox.so"));
+
+    /**
+     * Разворачивает склад в files/bin и files/startup. Перезаписывает только то, что реально
+     * отличается (размер или более свежий исходник), чтобы не гонять 40 МБ Syncthing впустую.
+     * Возвращает число восстановленных файлов; 0 — значит склад не нужен или пуст.
+     */
+    public static int restoreFromSharedStore(Context ctx) {
+        int restored = 0;
+        File store = sharedStore();
+        File[] dirs = store.listFiles();
+        if (dirs == null) return 0;
+        for (File src : dirs) {
+            if (!src.isDirectory()) continue;
+            String name = src.getName();
+            if (!name.equals("bin") && !name.equals("startup")) continue;
+            File dst = new File(ctx.getFilesDir(), name);
+            if (!dst.exists() && !dst.mkdirs()) continue;
+            File[] files = src.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.isFile() || f.getName().startsWith(".")) continue;
+                if (name.equals("bin") && APP_MANAGED.contains(f.getName())) continue;
+                File to = new File(dst, f.getName());
+                if (to.exists() && to.length() == f.length() && to.lastModified() >= f.lastModified()) continue;
+                if (copyToFile(f, to)) { restored++; }
+            }
+            ensureBinExecutable(dst);   // после SFTP/копирования бита исполнения нет
+        }
+        return restored;
+    }
+
+    private static boolean copyToFile(File from, File to) {
+        java.io.InputStream in = null; java.io.OutputStream out = null;
+        try {
+            in = new java.io.FileInputStream(from);
+            out = new java.io.FileOutputStream(to);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+            to.setLastModified(from.lastModified());
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "restore " + from + " -> " + to + ": " + e);
+            return false;
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) {}
+            try { if (out != null) out.close(); } catch (Exception ignored) {}
+        }
+    }
+
     public static File ensureStartupDir(Context ctx) {
         File dir = new File(ctx.getFilesDir(), "startup");
         if (!dir.exists()) dir.mkdirs();

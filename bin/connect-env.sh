@@ -11,6 +11,10 @@ CONNECT_BIN=${CONNECT_BIN:-$here}
 CONNECT_CONF=${CONNECT_CONF:-/storage/emulated/0/Documents/Connect}
 CONNECT_STARTUP=${CONNECT_STARTUP:-$CONNECT_HOME/startup}
 CONNECT_TMP=${CONNECT_TMP:-$CONNECT_HOME/tmp}
+# Склад: резервная копия bin/ и startup/ на общей памяти. Приложение (HomeSetup.
+# restoreFromSharedStore) разворачивает её обратно в files/ при старте сервиса, поэтому
+# «удалил и поставил заново» не означает «заливай всё по SFTP ещё раз».
+CONNECT_STORE=${CONNECT_STORE:-$CONNECT_CONF/store}
 
 # Syncthing: конфиг — на /sdcard (его правят руками, он виден из файлового менеджера),
 # база индексов — во внутренних данных: быстрее и не будит медиа-сканер.

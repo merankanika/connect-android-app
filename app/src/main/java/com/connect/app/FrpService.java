@@ -83,6 +83,8 @@ public class FrpService extends Service {
             HomeSetup.ensureReverseLink(FrpService.this);
             HomeSetup.ensureStorageLinks(FrpService.this);
             File bin=BusyboxSetup.ensureInstalled(FrpService.this);
+            int got = HomeSetup.restoreFromSharedStore(FrpService.this);   // склад на sdcard -> files/bin
+            if (got > 0) Log.i(TAG, "restoreFromSharedStore: развернуто файлов " + got);
             HomeSetup.ensureBinExecutable(bin);
             HomeSetup.ensureStartupExecutable(FrpService.this);
             NetInfo.writeLocal(FrpService.this); NetInfo.fetchPublicIp(); SysInfo.write(FrpService.this);

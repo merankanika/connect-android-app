@@ -20,7 +20,13 @@ if [ -z "$id" ]; then
   [ -x "$CONNECT_BIN/curl" ] && cu="$CONNECT_BIN/curl"
   [ -z "$cu" ] && command -v curl >/dev/null 2>&1 && cu=curl
   if [ -n "$cu" ]; then
-    id=$("$cu" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
+    # если на морду поставлен пароль (syncthing-set-password), REST требует apikey — берём его из конфига
+    apikey=$(grep -o '<apikey>[^<]*</apikey>' "$ST_CONF/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
+    if [ -n "$apikey" ]; then
+      id=$("$cu" -s -m 4 -H "X-API-Key: $apikey" "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
+    else
+      id=$("$cu" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
+    fi
   fi
 fi
 echo "  ${id:-config.xml не найден — тогда это НЕ та конфигурация, что надо}"
@@ -30,7 +36,10 @@ if [ -z "$id" ]; then
 fi
 ls -l "$ST_CONF/key.pem" 2>/dev/null | sed 's/^/  ключ: /' || echo "  ключа в $ST_CONF нет"
 [ -f "$ST_CONF/key.pem" ] && case "$ST_CONF" in
-  /storage/*|/sdcard*) echo "  ВНИМАНИЕ: key.pem на общем хранилище — читается любым приложением с доступом к файлам (Syncthing требует хранить ключ приватно). См. bin/README.md." ;;
+  /storage/*|/sdcard*)
+    echo "  ключ на общей памяти — это осознанный выбор (переустановка приложения его переживёт)."
+    echo "  чем это оплачено: читается любым приложением с доступом к файлам, а syncthing требует"
+    echo "  приватности ключа; как минимум поставь пароль на морду: sh bin/syncthing-set-password" ;;
 esac
 
 # Сколько комплектов ключей вообще накопилось: каждый — отдельное «устройство» в сети.

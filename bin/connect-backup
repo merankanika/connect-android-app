@@ -1,0 +1,38 @@
+#!/system/bin/sh
+# Кладёт резервные копии инструментов на общую память: files/bin и files/startup ->
+# Documents/Connect/store/. После «удалил приложение — поставил заново» приложение само
+# разворачивает склад обратно (HomeSetup.restoreFromSharedStore), руками долить по SFTP
+# нужно только если ты менял склад впервые.
+#
+# Файлы, которые генерирует приложение (bb, busybox, myip, sysinfo, profile.sh, libbusybox.so),
+# не копируем: их пересоздаст BusyboxSetup, а со склада приехали бы устаревшие.
+. "$(dirname "$0")/connect-env.sh"
+
+mkdir -p "$CONNECT_STORE/bin" "$CONNECT_STORE/startup" || { echo "не могу создать $CONNECT_STORE"; exit 1; }
+n=0
+for f in "$CONNECT_BIN"/*; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  case "$b" in bb|busybox|myip|sysinfo|profile.sh|libbusybox.so) continue ;; esac
+  case "$b" in .*) continue ;; esac
+  dst="$CONNECT_STORE/bin/$b"
+  if [ ! -f "$dst" ] || [ "$(wc -c <"$f")" != "$(wc -c <"$dst")" ]; then
+    cp "$f" "$dst" && { echo "  + bin/$b"; n=$((n+1)); }
+  fi
+done
+for f in "$CONNECT_STARTUP"/*; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  case "$b" in 00-workdirs.sh|01-links.sh) continue ;; esac     # эти пишет приложение
+  dst="$CONNECT_STORE/startup/$b"
+  if [ ! -f "$dst" ] || [ "$(wc -c <"$f")" != "$(wc -c <"$dst")" ]; then
+    cp "$f" "$dst" && { echo "  + startup/$b"; n=$((n+1)); }
+  fi
+done
+
+echo
+echo "склад: $CONNECT_STORE  обновлено файлов: $n"
+ls -l "$CONNECT_STORE/bin" 2>/dev/null | tail -n +2 | awk '{printf "  %8s  %s\n",$5,$9}'
+[ -d "$CONNECT_STORE/startup" ] && ls "$CONNECT_STORE/startup" 2>/dev/null | sed 's/^/  startup\//'
+echo
+echo "Склад содержит ключи и конфиги — не выкладывай его в облако и не отдай в чужие руки."
