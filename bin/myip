@@ -1,0 +1,5 @@
+#!/system/bin/sh
+: > "/storage/emulated/0/Documents/Connect/.refresh_myip" 2>/dev/null
+i=0
+while [ -f "/storage/emulated/0/Documents/Connect/.refresh_myip" ] && [ $i -lt 3 ]; do sleep 1; i=$((i+1)); done
+cat "/storage/emulated/0/Documents/Connect/network.txt" 2>/dev/null || echo 'ещё не создан - подожди немного после старта FRP-сервиса'
