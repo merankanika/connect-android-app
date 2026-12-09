@@ -18,7 +18,7 @@ _e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e"; exit 1
 CURL=${CURL:-$CONNECT_BIN/curl}
 [ -x "$CURL" ] || { echo "нет $CURL — положить бинарник curl в bin/"; exit 1; }
 
-confval() { sed -n "s/^$1=//p" "$CONNECT_CONF/socks5.conf" 2>/dev/null | head -1 | tr -d '\r\n '; }
+confval() { sed -n "s/^$1=//p" "$CONNECT_CONF/socks5.conf" 2>/dev/null | head -1 | sed 's/[[:space:]]//g'; }
 socks_up() { grep -qi ":$(printf '%04X' "$1")[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null; }
 
 SP=$(confval port); SP=${SP:-1080}

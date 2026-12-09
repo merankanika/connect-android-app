@@ -89,6 +89,28 @@ bin/syncthing-start && bin/syncthing-status      # ID обязан остать�
 перебивает выбор, `WEB_VERBOSE=1` показывает, что происходит, `WEB_INSECURE=1` разрешает `-k`,
 если на устройстве нечем проверить сертификат.
 
+## PATH: `/system/bin` важнее, чем `bin/`
+
+`connect-env.sh` добавляет `$CONNECT_BIN` в `PATH`, чтобы из SSH можно было звать
+`myip`, `bb`, `syncthing-status` без префикса. Опасность: в `bin/` осели 87-байтовые
+заглушки applet'ов (`tr`, `time`, `timeout`, `top`, `touch`, `true`, `uname`, `uniq`,
+`unlink`, `usleep`, `uuidgen`, `tty`, `ulimit`, `vconfig`, …), и если ставить `bin/` в
+начало, они перекрывают настоящие утилиты toybox. Один раз это дало вот такой вывод
+в середине нормального отчёта:
+
+```
+/data/user/0/com.connect.app/files/bin/tr[2]: vi: inaccessible or not found
+```
+
+Поэтому порядок теперь `/system/bin:/system/xbin:$PATH:$CONNECT_BIN`: системные имена
+выигрывают, а свои по-прежнему видны. В скриптах `tr` и `awk` не используем вовсе —
+в Android 12 нет `awk` как такового, а `tr` может оказаться той самой заглушкой; весь
+разбор текста делает `sed`. Заглушки из `bin/` можно смело удалить (`rm bin/tr bin/time
+bin/timeout bin/top bin/touch bin/true bin/uname bin/uniq bin/unix2dos bin/unlink
+bin/unshare bin/uptime bin/usleep bin/uudecode bin/uuencode bin/uuidgen bin/vconfig
+bin/tty bin/ulimit bin/umount bin/traceroute bin/traceroute6 bin/test`) — их пересоздаёт
+`BusyboxSetup`, если они вообще нужны.
+
 ## Heredoc на телефоне не работает
 
 `cat > файл` с heredoc под mksh (`/system/bin/sh` в Android) требует временный файл, а делает его

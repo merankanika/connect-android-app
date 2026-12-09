@@ -1,6 +1,9 @@
 #!/system/bin/sh
 _e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e — доли его из репозитория (bin/connect-env.sh), без него пути не определить"; exit 1; }; . "$_e"
 
+# Ни tr, ни awk, ни sha256sum-через-PIPE не из PATH: в $CONNECT_BIN лежат битые заглушки
+# busybox-applet'ов (tr, time, timeout, ...), они перекрывают настоящие утилиты toybox.
+
 echo "== пути, которые использует раннер =="
 sh "$ST_BIN" paths 2>&1 | sed 's/^/  /'
 
@@ -12,48 +15,75 @@ else
 fi
 ps -A 2>/dev/null | grep '[s]yncthing' | sed 's/^/  ps: /'
 
-echo "== ID устройства в ЭТОМ конфиге =="
-id=$(grep -o '<myID>[^<]*</myID>' "$ST_CONF/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
-# myID в config.xml есть не во всех версиях — если пусто, спрашиваем GUI-API или показываем хэш сертификата
-if [ -z "$id" ]; then
-  cu=""
-  [ -x "$CONNECT_BIN/curl" ] && cu="$CONNECT_BIN/curl"
-  [ -z "$cu" ] && command -v curl >/dev/null 2>&1 && cu=curl
-  if [ -n "$cu" ]; then
-    # если на морду поставлен пароль (syncthing-set-password), REST требует apikey — берём его из конфига
-    apikey=$(grep -o '<apikey>[^<]*</apikey>' "$ST_CONF/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
-    if [ -n "$apikey" ]; then
-      id=$("$cu" -s -m 4 -H "X-API-Key: $apikey" "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
-    else
-      id=$("$cu" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null | tr ',' '\n' | grep -m1 '"myID"' | sed 's/.*: *"//; s/"//')
-    fi
+# myID в config.xml не хранится — он выводится из сертификата. Единственный честный источник —
+# GUI-API /rest/system/status. Если на морду поставлен пароль, REST требует apikey из конфига.
+apikey=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$ST_CONF/config.xml" 2>/dev/null | head -1)
+CURL=""
+[ -x "$CONNECT_BIN/curl" ] && [ -s "$CONNECT_BIN/curl" ] && CURL="$CONNECT_BIN/curl"
+[ -z "$CURL" ] && command -v curl >/dev/null 2>&1 && CURL=curl
+
+echo "== ID этого устройства =="
+if [ -n "$CURL" ]; then
+  if [ -n "$apikey" ]; then
+    st=$("$CURL" -s -m 4 -H "X-API-Key: $apikey" "http://$ST_UI/rest/system/status" 2>/dev/null)
+  else
+    st=$("$CURL" -s -m 4 "http://$ST_UI/rest/system/status" 2>/dev/null)
   fi
+  myid=$(printf '%s' "$st" | sed -n 's:.*"myID"[^"]*"\([^"]*\)".*:\1:p' | head -1)
+  echo "  ${myid:-не получен: Syncthing не запущен, морда на другом адресе или пароль не тот}"
+else
+  echo "  нечем спросить API: bin/curl отсутствует или пустой (см. «подозрительные файлы в bin/»)"
 fi
-echo "  ${id:-config.xml не найден — тогда это НЕ та конфигурация, что надо}"
-if [ -z "$id" ]; then
-  h=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
-  echo "  ID из API не получен (Syncthing не запущен или морда на другом адресе); хэш сертификата: $h"
+fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
+[ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (это НЕ ID, но отличает один комплект ключей от другого)"
+
+echo "== устройства, записанные в этот конфиг =="
+if [ -f "$ST_CONF/config.xml" ] && grep -q '<device ' "$ST_CONF/config.xml" 2>/dev/null; then
+  sed -n 's:.*<device id="\([^"]*\)" name="\([^"]*\)".*:\1  \2:p' "$ST_CONF/config.xml" | sed 's/^/  /'
+else
+  echo "  ни одного <device>: синхронизировать не с кем — добавь ID второй стороны"
 fi
+
 ls -l "$ST_CONF/key.pem" 2>/dev/null | sed 's/^/  ключ: /' || echo "  ключа в $ST_CONF нет"
-[ -f "$ST_CONF/key.pem" ] && case "$ST_CONF" in
+case "$ST_CONF" in
   /storage/*|/sdcard*)
-    echo "  ключ на общей памяти — это осознанный выбор (переустановка приложения его переживёт)."
-    echo "  чем это оплачено: читается любым приложением с доступом к файлам, а syncthing требует"
-    echo "  приватности ключа; как минимум поставь пароль на морду: sh bin/syncthing-set-password" ;;
+    echo "  ключ на общей памяти — осознанный выбор: он переживёт удаление приложения."
+    echo "  чем это оплачено: читается любым приложением с доступом к файлам, а syncthing"
+    echo "  требует приватности ключа; минимум — пароль на морду (sh bin/syncthing-set-password)" ;;
 esac
 
-# Сколько комплектов ключей вообще накопилось: каждый — отдельное «устройство» в сети.
-echo "== все найденные конфиги (если ID различаются — где-то запускали без флагов) =="
+# Сколько комплектов ключей накопилось: каждый — отдельное «устройство» в сети.
+echo "== все найденные конфигурации (разные отпечатки — разные устройства) =="
 for d in "$ST_CONF" "$CONNECT_CONF/syncthing" "$CONNECT_HOME/.local/state/syncthing"; do
-  [ -f "$d/config.xml" ] || continue
-  id=$(grep -o '<myID>[^<]*</myID>' "$d/config.xml" 2>/dev/null | head -1 | sed 's/<[^>]*>//g')
-  echo "  ${id:-без ID}  <-  $d"
+  [ -d "$d" ] || continue
+  f=$(sha256sum "$d/cert.pem" 2>/dev/null | cut -c1-12)
+  n=$(grep -c '<device ' "$d/config.xml" 2>/dev/null); n=${n:-0}
+  echo "  ${f:-без ключа}  устройств:$n  $d"
 done
 
 echo "== слушатели из конфига =="
 grep -o '<address>[^<]*</address>' "$ST_CONF/config.xml" 2>/dev/null | head -6 | sed 's/^/  /'
 
-echo "== ERR/WRN из syncthing.log (последние 20 строк) =="
-tail -20 "$ST_LOGDIR/syncthing.log" 2>/dev/null | grep -E 'ERR|WRN' | tail -6 | sed 's/^/  /'
+echo "== папки, которые он собирается синхронизировать =="
+if [ -f "$ST_CONF/config.xml" ] && grep -q '<folder ' "$ST_CONF/config.xml" 2>/dev/null; then
+  sed -n 's:.*<folder id="[^"]*" label="\([^"]*\)" path="\([^"]*\)".*:\1  ->  \2:p' \
+     "$ST_CONF/config.xml" | sed 's/^/  /'
+  sed -n 's:.*<folder path="\([^"]*\)" label="\([^"]*\)".*:\2  ->  \1:p' \
+     "$ST_CONF/config.xml" | sed 's/^/  /'
+else
+  echo "  ни одной <folder>: расшарить нечего"
+fi
+
+echo "== подозрительные файлы в bin/ =="
+z=0
+for f in "$CONNECT_BIN"/*; do
+  [ -f "$f" ] || continue
+  if [ ! -s "$f" ]; then echo "  ! $f — 0 байт, исполняется молча с кодом 0"; z=$((z+1)); fi
+done
+[ "$z" -eq 0 ] && echo "  пустых нет"
+
+echo "== ERR/WRN из syncthing.log (последние) =="
+[ -f "$ST_LOGDIR/syncthing.log" ] || echo "  нет $ST_LOGDIR/syncthing.log"
+tail -40 "$ST_LOGDIR/syncthing.log" 2>/dev/null | grep -E 'ERR|WRN' | tail -6 | sed 's/^/  /'
 echo "== хвост stdout.log =="
 tail -6 "$ST_LOGDIR/stdout.log" 2>/dev/null | sed 's/^/  /'

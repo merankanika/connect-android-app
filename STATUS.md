@@ -498,6 +498,16 @@ Bitwarden/ESET в списках жалоб) и чёрный список по �
 побайтовое совпадение всех 11 файлов с репозиторием. `connect-env.sh` теперь сам ругается в
 stderr на нулевой `syncthing`/`web`/`curl`.
 
+Автозапуск в итоге оказался рабочим: после установки нормальных скриптов `startup.log`
+показал `[watchdog] 01-syncthing.sh` → `started, pid …` → строку GUI, то есть раннер
+впервые высказался, и MIUI ни при чём — молчание было от пустого файла. Попутно
+`syncthing-status` и `connect-backup` исправлены по живым следам: `bin/tr` из PATH
+(заглушка busybox) ломал разбор JSON и печатал `vi: inaccessible or not found`, PATH
+теперь `/system/bin:/system/xbin:$PATH:$CONNECT_BIN`; собственный myID в config.xml не
+хранится, так что ID берётся из `/rest/system/status` (с apikey из конфига), а по
+каталогам сравнивается отпечаток `cert.pem`; `awk` в отчёте склада убран (его в Android
+нет) и нулевые файлы в склад больше не копируются.
+
 Там же появились `bin/web` и `bin/wget`: на Android сторонний бинарник не знает о резолвере netd
 (нет `/etc/resolv.conf`, DNS только через binder) — отсюда `Could not resolve host` при полностью
 живом интернете. `web` перебирает способы: SOCKS5 приложения с доменным запросом (резолвит сам

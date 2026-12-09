@@ -15,6 +15,7 @@ for f in "$CONNECT_BIN"/*; do
   b=$(basename "$f")
   case "$b" in bb|busybox|myip|sysinfo|profile.sh|libbusybox.so) continue ;; esac
   case "$b" in .*) continue ;; esac
+  [ -s "$f" ] || { echo "  ! bin/$b — 0 байт, в склад не кладу"; continue; }
   dst="$CONNECT_STORE/bin/$b"
   if [ ! -f "$dst" ] || [ "$(wc -c <"$f")" != "$(wc -c <"$dst")" ]; then
     cp "$f" "$dst" && { echo "  + bin/$b"; n=$((n+1)); }
@@ -32,7 +33,13 @@ done
 
 echo
 echo "склад: $CONNECT_STORE  обновлено файлов: $n"
-ls -l "$CONNECT_STORE/bin" 2>/dev/null | tail -n +2 | awk '{printf "  %8s  %s\n",$5,$9}'
-[ -d "$CONNECT_STORE/startup" ] && ls "$CONNECT_STORE/startup" 2>/dev/null | sed 's/^/  startup\//'
+for f in "$CONNECT_STORE"/bin/*; do
+  [ -f "$f" ] || continue
+  echo "  $(wc -c <"$f")  bin/$(basename "$f")"
+done
+for f in "$CONNECT_STORE"/startup/*; do
+  [ -f "$f" ] || continue
+  echo "  $(wc -c <"$f")  startup/$(basename "$f")"
+done
 echo
 echo "Склад содержит ключи и конфиги — не выкладывай его в облако и не отдай в чужие руки."
