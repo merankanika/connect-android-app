@@ -83,9 +83,10 @@ app/src/main/
 └── res/
 
 bin/                         — утилиты: что кладётся в files/bin/ на устройстве
-├── syncthing-bin            — бинарник Syncthing (arm64-v8a)
 ├── syncthing                — раннер: подставляет --config/--data, см. ниже
-├── connect-env.sh           — один источник путей для всех скриптов
+│                              (бинарник рядом называется syncthing-bin и в git не лежит —
+│                               он весит ~40 МБ: скачиваешь сам, кладёшь в files/bin/)
+├── connect-env.sh           — один источник путей для всех скриптов (обязателен)
 ├── syncthing-start|stop|restart|status
 ├── busybox, curl, sslocal   — то, что удобно иметь в SSH-сессии
 startup/                     — шаблоны автозапуска: что кладётся в files/startup/
@@ -129,6 +130,18 @@ cert.pem**, а из них складывается ID устройства ([sy
 (правится руками и виден из файлового менеджера, в том числе когда SSH не поднялся), база
 индексов — в `files/syncthing-data`, веб-морда на `127.0.0.1:8384`. Хочешь держать ключи в
 приватных данных — положи переопределение в `bin/syncthing-local.sh`, скрипты его подхватят.
+
+Скрипты заливаются на телефон одной командой прямо из репозитория (нужен `bin/curl`):
+
+```sh
+cd /data/user/0/com.connect.app/files
+for f in connect-env.sh syncthing syncthing-start syncthing-stop syncthing-status syncthing-restart; do
+  bin/curl -fsSL -o bin/$f "https://raw.githubusercontent.com/merankanika/connect-android-app/main/bin/$f" && echo "+ bin/$f"
+done
+bin/curl -fsSL -o startup/01-syncthing.sh \
+  "https://raw.githubusercontent.com/merankanika/connect-android-app/main/startup/01-syncthing.sh"
+chmod 700 bin/* startup/*
+```
 
 ```sh
 bin/syncthing-status      # pid, myID, ВСЕ найденные комплекты ключей, слушатели, ERR/WRN
