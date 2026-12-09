@@ -67,7 +67,13 @@ apksigner sign --ks ../debug.keystore \
 
 ## Важные ограничения toolchain'а
 
-- **targetSdkVersion зафиксирован на 33**, не 34 — `specialUse` foregroundServiceType из API 34 роняет приложение на Android 11.
+- **targetSdkVersion = 28** (как у Termux), и это не «забыли поднять», а осознанный выбор:
+  с API 29 Android запрещает исполнять файлы, которые приложение само записало в свои данные
+  (W^X) — а мы кладём бинарники в `files/bin/` по SFTP. Плюс `targetSdk<31` снимает ограничения
+  на запуск foreground-сервисов из фона и требование `foregroundServiceType`.
+  Обратная сторона: в Google Play такое не выложить (личный проект), а новые API
+  частично режутся по version-code, а не по версии ОС.
 - **Никаких Java-лямбд в коде** — анонимные классы вместо них. `LambdaMetafactory` на старом ART (Android 11 TV box) приводит к падению при invokedynamic.
 - **minSdkVersion 26** — `dalvik-exchange` требует этот флаг явно, иначе ломается dex для некоторых конструкций.
-- Бинарники frpc/frps/sshd-lite уже лежат в `jniLibs/` как готовые `.so` — исходники Go не входят в репозиторий (кросс-компиляция Go под Android — отдельная история, см. CHANGELOG).
+- Бинарники frpc/frps/sshd-lite уже лежат в `jniLibs/` как готовые `.so` — исходники Go не входят в репозиторий (кросс-компиляция Go под Android — отдельная история, подробности только в сообщениях коммитов).
+- Внешних `.jar` в проекте нет: `javac` собирается с classpath из одного `android.jar`. Если понадобится библиотека (например `spake2-java` для ADB pairing), её надо положить в репозиторий и добавить в `-cp` и в `dalvik-exchange` — просто «подключить зависимость» некуда.

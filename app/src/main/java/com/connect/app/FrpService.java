@@ -19,8 +19,11 @@ public class FrpService extends Service {
     private static final long BACKOFF_MAX_MS=300000L;      // максимальная пауза между перезапусками
     private static final Pattern RUNNING=Pattern.compile("\"status\"\\s*:\\s*\"running\"");
 
-    /** Нарастающая пауза между перезапусками одного компонента. */
-    private static class Backoff {
+    /**
+     * Нарастающая пауза между перезапусками одного компонента. Общая для всех сервисов:
+     * у SshdService ровно та же логика (процесс мог упасть сразу или отработать день).
+     */
+    static class Backoff {
         int fails; long startedAt; long nextTry;
         boolean ready(long now){return now>=nextTry;}
         void started(long now){startedAt=now;}
@@ -45,6 +48,13 @@ public class FrpService extends Service {
     private int tick=0,noReplyFails=0,notRunFails=0;
     private boolean cfgWarned=false;
     private String frpcNote="";
+    /**
+     * Реальное состояние компонентов, видимое из MainActivity (статические = тот же процесс).
+     * shouldRun()/sshd_run показывают лишь "пользователь просил запуск", а не факт, что frpc жив:
+     * без этого UI врал бы "Running" при неверном конфиге или заглушке CHANGE_ME.
+     */
+    public static volatile boolean frpcAlive=false;
+    public static volatile String state="";
 
     @Override public void onCreate(){
         super.onCreate(); createChan();
@@ -84,8 +94,12 @@ public class FrpService extends Service {
         }},"refresh-watcher"); refreshThread.setDaemon(true); refreshThread.start();
     }
     @Override public int onStartCommand(Intent i,int f,int id){
-        if(ACTION_STOP.equals(i!=null?i.getAction():null)){stopped=true;pref(false);stopAll();stopSelf();return START_NOT_STICKY;}
-        stopped=false;pref(true);startForeground(NOTIF_ID,notif("Starting..."));
+        // startForeground до всего остального: нас поднимают через startForegroundService()
+        // (кнопка STOP, будильник, спец-возможности) даже когда сервис уже убит системой.
+        // Не вызовем в течение ~5 сек — RemoteServiceException и падение приложения.
+        startForeground(NOTIF_ID,notif("Starting..."));
+        if(ACTION_STOP.equals(i!=null?i.getAction():null)){stopped=true;pref(false);frpcAlive=false;state="";stopAll();stopSelf();return START_NOT_STICKY;}
+        stopped=false;pref(true);
         if(!wl.isHeld())wl.acquire();
         if(i!=null&&i.getBooleanExtra(EXTRA_MANUAL,false)){
             synchronized(lock){bFrpc.reset();bFrps.reset();bS5.reset();}
@@ -241,11 +255,19 @@ public class FrpService extends Service {
         try{p.destroy();new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}p.destroyForcibly();}}).start();}
         catch(Exception e){Log.e(TAG,"kill "+n+": "+e);}
     }
-    private void createChan(){if(Build.VERSION.SDK_INT>=26){
+    private void createChan(){ensureChannel(this);}
+    /**
+     * Канал уведомлений нужен обоим foreground-сервисам, а создавал его только FrpService.
+     * Если SshdService стартует один (после загрузки, по кнопке SSH без FRP), канал ещё не
+     * существовал и notification терялся. Создание канала идемпотентно.
+     */
+    public static void ensureChannel(Context ctx){
+        if(Build.VERSION.SDK_INT<26)return;
         NotificationChannel c=new NotificationChannel(CHANNEL_ID,"Connect",NotificationManager.IMPORTANCE_MIN);
         c.setShowBadge(false);c.setSound(null,null);c.enableLights(false);c.enableVibration(false);
-        getSystemService(NotificationManager.class).createNotificationChannel(c);
-    }}
+        NotificationManager nm=ctx.getSystemService(NotificationManager.class);
+        if(nm!=null)nm.createNotificationChannel(c);
+    }
     private Notification notif(String t){
         PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         if(Build.VERSION.SDK_INT>=26)return new Notification.Builder(this,CHANNEL_ID).setContentTitle("Connect").setContentText(t).setSmallIcon(android.R.drawable.ic_menu_share).setOngoing(true).setContentIntent(pi).build();
@@ -257,7 +279,11 @@ public class FrpService extends Service {
         if(alive(frpsP))p.add("frps✓");
         if(s5!=null&&s5.isRunning()){ConfigReader.Socks5Config sc=ConfigReader.readSocks5Config();p.add("SOCKS5:"+sc.port+"✓");}
         StringBuilder sb=new StringBuilder();for(int i=0;i<p.size();i++){if(i>0)sb.append(" ");sb.append(p.get(i));}
-        NotificationManager nm=getSystemService(NotificationManager.class);if(nm!=null)nm.notify(NOTIF_ID,notif(sb.length()>0?sb.toString():"Running"));
+        // Раньше при нулевых компонентах писали "Running" — и уведомление, и UI взирали на
+        // зелёное "работает", когда frpc даже не поднимался (битый конфиг, падение, backoff).
+        String txt=sb.length()>0?sb.toString():(frpcNote.length()>0?frpcNote:"ожидание frpc");
+        state=txt;frpcAlive=alive(frpcP);
+        NotificationManager nm=getSystemService(NotificationManager.class);if(nm!=null)nm.notify(NOTIF_ID,notif(txt));
     }
     private void pref(boolean v){getSharedPreferences(PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SHOULD_RUN,v).apply();}
     public static boolean shouldRun(Context ctx){return ctx.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE).getBoolean(PREF_SHOULD_RUN,false);}

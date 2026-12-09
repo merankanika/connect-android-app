@@ -8,6 +8,9 @@ public class MainActivity extends Activity {
     private Button btnStart,btnStop,btnSshStart,btnSshStop,btnInit,btnAdb,btnSave,btnClear;
     private TextView tvStatus,tvSshStatus,tvInitStatus,tvLog; private ScrollView svLog;
     private final StringBuilder logBuf=new StringBuilder();
+    private final Handler uiH=new Handler(Looper.getMainLooper());
+    /** Кнопки и статусы раньше обновлялись только в onResume — "умерший" компонент висел зелёным. */
+    private final Runnable uiTick=new Runnable(){public void run(){updateUI();uiH.postDelayed(this,5000);}};
     @Override protected void onCreate(Bundle s){
         super.onCreate(s);
         try{
@@ -31,9 +34,10 @@ public class MainActivity extends Activity {
             new Handler(Looper.getMainLooper()).post(new Runnable(){public void run(){boot();}});
         }catch(Exception e){Log.e(TAG,"onCreate: "+e,e);}
     }
-    @Override protected void onResume(){super.onResume();try{updateUI();}catch(Exception ignored){}}
+    @Override protected void onResume(){super.onResume();try{updateUI();uiH.removeCallbacks(uiTick);uiH.postDelayed(uiTick,2000);}catch(Exception ignored){}}
+    @Override protected void onPause(){super.onPause();try{uiH.removeCallbacks(uiTick);}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v34 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v35 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -44,6 +48,7 @@ public class MainActivity extends Activity {
                 }});
             }else log("✓ Оптимизация батареи: отключена");
         }catch(Exception ignored){}
+        reqNotifPerm();
         AdbInitManager aim=new AdbInitManager(this);
         if(aim.isInitialized()){tvInitStatus.setText("✓ Инициализировано");tvInitStatus.setTextColor(0xFF1DB954);log("✓ WRITE_SECURE_SETTINGS: OK");}
         else{tvInitStatus.setText("○ ADB-автоактивация не настроена");tvInitStatus.setTextColor(0xFF9E9E9E);log("○ ⚡ INIT необязателен: туннель, SOCKS5 и SSH работают и без него");}
@@ -133,9 +138,24 @@ public class MainActivity extends Activity {
         }catch(Exception e){log("❌ "+e.getMessage());}
     }
     private void updateUI(){
-        try{boolean fr=FrpService.shouldRun(this);tvStatus.setText(fr?"● FRP Running":"○ FRP Stopped");tvStatus.setTextColor(fr?0xFF1DB954:0xFFCF6679);btnStart.setEnabled(!fr);btnStop.setEnabled(fr);
-            boolean sr=SshdService.isRunning(this);tvSshStatus.setText(sr?"● SSH Running":"○ SSH Stopped");tvSshStatus.setTextColor(sr?0xFF1DB954:0xFFCF6679);btnSshStart.setEnabled(!sr);btnSshStop.setEnabled(sr);
+        try{
+            boolean fr=FrpService.shouldRun(this);boolean frLive=fr&&FrpService.frpcAlive;
+            tvStatus.setText(fr?(frLive?"● FRP Running":"◐ FRP: "+(FrpService.state.length()>0?FrpService.state:"поднимаю...")):"○ FRP Stopped");
+            tvStatus.setTextColor(frLive?0xFF1DB954:(fr?0xFFFFC080:0xFFCF6679));
+            btnStart.setEnabled(!fr);btnStop.setEnabled(fr);
+            boolean sr=SshdService.isRunning(this);boolean srLive=sr&&SshdService.processAlive;
+            tvSshStatus.setText(sr?(srLive?"● SSH Running":"◐ SSH: поднимаю..."):"○ SSH Stopped");
+            tvSshStatus.setTextColor(srLive?0xFF1DB954:(sr?0xFFFFC080:0xFFCF6679));
+            btnSshStart.setEnabled(!sr);btnSshStop.setEnabled(sr);
         }catch(Exception e){Log.e(TAG,"updateUI: "+e);}
+    }
+    /** Android 13+: без этого разрешения notification foreground-сервиса не показывается (сам сервис работает). */
+    private void reqNotifPerm(){
+        try{
+            if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
+            }
+        }catch(Exception ignored){}
     }
     private void log(final String m){
         Log.d(TAG,m);

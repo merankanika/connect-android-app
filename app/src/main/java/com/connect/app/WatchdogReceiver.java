@@ -21,8 +21,9 @@ public class WatchdogReceiver extends BroadcastReceiver {
         reviveFrp(ctx);
         if (SshdService.isRunning(ctx)) reviveSshd(ctx);
         scheduleAlarm(ctx);
-        if (Intent.ACTION_BOOT_COMPLETED.equals(action) ||
-            "android.intent.action.LOCKED_BOOT_COMPLETED".equals(action)) {
+        // Только ACTION_BOOT_COMPLETED: LOCKED_BOOT_COMPLETED приходит до разблокировки,
+        // где и /sdcard, и SharedPreferences недоступны (receiver не directBootEnabled).
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             new Thread(new Runnable() { public void run() {
                 try { Thread.sleep(60000); } catch (Exception ignored) {}
                 new SelfInit(ctx).run(new SelfInit.Callback() {
@@ -52,12 +53,14 @@ public class WatchdogReceiver extends BroadcastReceiver {
         if (am == null) return;
         PendingIntent pi = getPI(ctx);
         am.cancel(pi);
+        long trigger = SystemClock.elapsedRealtime() + ALARM_INTERVAL;
         if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
-            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + ALARM_INTERVAL, pi);
+            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi);
         } else {
-            am.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + ALARM_INTERVAL, ALARM_INTERVAL, pi);
+            // setInexactRepeating в Doze уходит на минуты/десятки минут и будит только на окне
+            // обслуживания. setAndAllowWhileIdle не требует SCHEDULE_EXACT_ALARM (ограничен
+            // ~9 минутами в idle) и надёжнее, чем вообще без точных будильников.
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi);
         }
     }
     public static void cancelAlarm(Context ctx) {

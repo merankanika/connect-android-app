@@ -5,25 +5,77 @@ public class SshdService extends Service {
     private static final String TAG="Connect.Sshd";
     public static final String ACTION_STOP="com.connect.app.SSHD_STOP";
     public static final String PREF_SSHD_RUN="sshd_run";
+    private static final long WD_INTERVAL_MS=10000L;
+    /** Настоящее состояние процесса sshd-lite, а не «мы просили запустить». Читает MainActivity. */
+    public static volatile boolean processAlive=false;
     private java.lang.Process sshdProcess; private boolean userStopped=false;
+    private final Object lock=new Object();
+    private final FrpService.Backoff backoff=new FrpService.Backoff();
+    private volatile boolean wdRunning=false; private Thread wdThread;
+    @Override public void onCreate(){
+        super.onCreate();
+        // Уведомление описывается каналом FrpService. Если SSH поднимают без FRP (вотчдог после
+        // загрузки, отдельная кнопка), канал ещё не создан — notification просто теряется.
+        FrpService.ensureChannel(this);
+        startWatchdog();
+    }
     @Override public int onStartCommand(Intent intent,int f,int id){
+        // startForeground ПЕРВЫМ делом, до разбора action: нас поднимают через
+        // startForegroundService() (кнопка STOP, вотчдог), и если сервис при этом ещё не
+        // создан, а startForeground не вызван в течение ~5 сек — система валит приложение
+        // с RemoteServiceException.
+        startForeground(2,notif("SSH starting..."));
         if(ACTION_STOP.equals(intent!=null?intent.getAction():null)){
             userStopped=true; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,false).apply();
-            kill(); stopSelf(); return START_NOT_STICKY;
+            synchronized(lock){ kill(); }
+            stopSelf(); return START_NOT_STICKY;
         }
         userStopped=false; keyRetried=false; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,true).apply();
-        startForeground(2,notif("SSH starting..."));
-        if(sshdProcess!=null){try{sshdProcess.exitValue();}catch(IllegalThreadStateException e){Log.d(TAG,"sshd alive, skip");return START_STICKY;}}
+        synchronized(lock){ if(alive(sshdProcess)){Log.d(TAG,"sshd alive, skip");return START_STICKY;} }
         new Thread(new Runnable(){public void run(){launch();}},"sshd-launcher").start();
         return START_STICKY;
     }
-    private void launch(){
+    private boolean alive(java.lang.Process p){if(p==null)return false;try{p.exitValue();return false;}catch(IllegalThreadStateException e){return true;}}
+
+    /**
+     * Вотчдог именно для sshd-lite: раньше перезапуск случался только если умирал ВЕСЬ сервис
+     * (onDestroy) или если срабатывал внеш будильник. Живой сервис + мёртвый процесс был невидим.
+     */
+    private void startWatchdog(){
+        if(wdRunning)return; wdRunning=true;
+        wdThread=new Thread(new Runnable(){public void run(){
+            while(wdRunning&&!userStopped){
+                try{Thread.sleep(WD_INTERVAL_MS);}catch(InterruptedException e){break;}
+                if(userStopped)break;
+                if(!getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).getBoolean(PREF_SSHD_RUN,false))break;
+                synchronized(lock){
+                    if(alive(sshdProcess)){processAlive=true;continue;}
+                    long now=SystemClock.elapsedRealtime();
+                    if(sshdProcess!=null){Log.w(TAG,"sshd-lite упал, перезапускаюсь");sshdProcess=null;processAlive=false;backoff.died(now);}
+                    if(!backoff.ready(now))continue;
+                    launchLocked(false);
+                }
+            }
+        }},"sshd-watchdog"); wdThread.setDaemon(true); wdThread.start();
+    }
+    private void launch(){ synchronized(lock){ launchLocked(false); } }
+    /** Вызывать только владея lock — иначе вотчдог и ретрай ключа могут поднять два процесса. */
+    private void launchLocked(boolean replace){
+        SshdConfig cfg=readConfig();
+        if(!cfg.enabled){
+            // Обязательно гасим pref и флаг "пользователь остановил": иначе onDestroy увидит
+            // sshd_run=true, разослёт RESTART_SSHD, вотчдог снова вызовет launch() — и так по кругу.
+            userStopped=true;
+            getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,false).apply();
+            Log.i(TAG,"sshd выключен в sshd.conf (enabled=false) — останавливаюсь");
+            stopSelf(); return;
+        }
+        if(alive(sshdProcess)&&!replace)return;
         kill();
-        SshdConfig cfg=readConfig(); if(!cfg.enabled){stopSelf();return;}
         try{
             File so=new File(getApplicationInfo().nativeLibraryDir+"/libsshd.so");
             if(!so.exists()) so=extract("libsshd.so");
-            if(so==null){Log.e(TAG,"no libsshd.so");return;}
+            if(so==null){Log.e(TAG,"no libsshd.so");processAlive=false;backoff.died(SystemClock.elapsedRealtime());return;}
             so.setExecutable(true,false);
             File key=new File(getFilesDir(),"ssh_host_key");
             if(!key.exists()||key.length()==0) genKey(key);
@@ -48,10 +100,11 @@ public class SshdService extends Service {
             // ENV=profile.sh пробовали для автозагрузки на mksh, но это меняет вид приглашения
             // (путь пропадает из PS1) - больше не ставим, активация остаётся ". bin/profile.sh" вручную.
             sshdProcess=pb.start();
+            processAlive=true; backoff.started(SystemClock.elapsedRealtime());
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
             drain(sshdProcess,key);
-        }catch(IOException e){Log.e(TAG,"launch: "+e);}
+        }catch(IOException e){Log.e(TAG,"launch: "+e);processAlive=false;backoff.died(SystemClock.elapsedRealtime());}
     }
     private File extract(String n){
         try{
@@ -108,7 +161,9 @@ public class SshdService extends Service {
                     key.delete();
                     new Thread(new Runnable(){public void run(){
                         try{Thread.sleep(500);}catch(InterruptedException ignored){}
-                        launch();
+                        // replace=true: битый ключ мог остаться в "живом" процессе, который
+                        // сам не выходит — обычный launch() его бы не тронул.
+                        synchronized(lock){ launchLocked(true); }
                     }},"sshd-key-retry").start();
                     return;
                 }
@@ -116,13 +171,17 @@ public class SshdService extends Service {
         }catch(IOException ignored){}
     }},"sshd-drain");t.setDaemon(true);t.start();}
     private void kill(){
+        processAlive=false;
         if(sshdProcess==null)return;
         try{sshdProcess.destroy();final java.lang.Process p=sshdProcess;
             new Thread(new Runnable(){public void run(){try{Thread.sleep(500);}catch(Exception ignored){}p.destroyForcibly();}}).start();}
         catch(Exception e){Log.e(TAG,"kill: "+e);}
         sshdProcess=null;
     }
-    @Override public void onDestroy(){super.onDestroy();kill();
+    @Override public void onDestroy(){
+        super.onDestroy();
+        wdRunning=false; if(wdThread!=null)wdThread.interrupt();
+        synchronized(lock){ kill(); }
         if(getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).getBoolean(PREF_SSHD_RUN,false)&&!userStopped){
             Intent i=new Intent("com.connect.app.RESTART_SSHD");i.setPackage(getPackageName());sendBroadcast(i);
         }
@@ -146,6 +205,7 @@ public class SshdService extends Service {
             br.close();}catch(Exception e){Log.e(TAG,"readConfig: "+e);}
         return c;
     }
+    /** true, если SSH должен работать (настройка), не зависит от того, жив ли процесс. */
     public static boolean isRunning(Context ctx){return ctx.getSharedPreferences(FrpService.PREFS_NAME,Context.MODE_PRIVATE).getBoolean(PREF_SSHD_RUN,false);}
     public IBinder onBind(Intent i){return null;}
 }

@@ -16,7 +16,10 @@
 
 ## Установка
 
-Готовые APK — в [releases/](releases/). Последняя версия: **Connect-v22.apk**.
+Готовые APK — в [GitHub Releases](https://github.com/merankanika/connect-android-app/releases):
+CI режет тег из строки `Connect vN` в `MainActivity.boot()`, файл всегда называется
+`Connect.apk`. Версия в дереве (`releases/Connect-v22.apk`) — старый снапшот, неориентируйтесь
+на него: актуальная версия приложения — **v35**.
 
 ```
 1. Установить APK
@@ -34,16 +37,20 @@
 app/src/main/
 ├── AndroidManifest.xml
 ├── java/com/connect/app/
-│   ├── MainActivity.java          — UI, статус, логи
-│   ├── FrpService.java            — frpc/frps + watchdog + PhoneStateListener
-│   ├── SshdService.java           — sshd-lite + генерация RSA-ключа (PKCS#1)
-│   ├── Socks5Server.java          — чистый Java SOCKS5 сервер
-│   ├── ConfigReader.java          — автосоздание дефолтных конфигов
-│   ├── SelfInit.java              — выдача WRITE_SECURE_SETTINGS без ADB
+│   ├── MainActivity.java          — UI, статус, логи; следит за реальным состоянием процессов
+│   ├── FrpService.java            — frpc/frps + SOCKS5 + watchdog + PhoneStateListener + Backoff
+│   ├── SshdService.java           — sshd-lite + RSA-ключ (PKCS#8→PKCS#1) + свой watchdog
+│   ├── Socks5Server.java          — SOCKS5 (RFC 1928/1929), CONNECT + опциональный remote DNS
+│   ├── DnsResolver.java           — UDP A-запрос к выбранному DNS, вместо DNS оператора
+│   ├── ConfigReader.java          — автосоздание и разбор конфигов (socks5/sshd/frpc)
+│   ├── HomeSetup.java             — HOME для SSH, симлинки Documents/linked, bin/ +x, startup/
+│   ├── BusyboxSetup.java          — libbusybox + bb/myip/sysinfo в bin/
+│   ├── NetInfo.java / SysInfo.java— network.txt / sysinfo.txt для myip и sysinfo
+│   ├── SelfInit.java              — выдача WRITE_SECURE_SETTINGS без ADB (pm grant / su)
 │   ├── AdbInitManager.java        — обёртка над SelfInit
-│   ├── AdbManager.java            — запуск ADB daemon через Binder
-│   ├── WatchdogReceiver.java      — AlarmManager, BOOT_COMPLETED
-│   └── ConnectAccessibilityService.java — доп. уровень живучести
+│   ├── AdbManager.java            — попытка запуска ADB daemon через Binder
+│   ├── WatchdogReceiver.java      — AlarmManager (1 мин), BOOT_COMPLETED, MY_PACKAGE_REPLACED
+│   └── ConnectAccessibilityService.java — доп. уровень живучести (проверка раз в 30 сек)
 ├── jniLibs/{arm64-v8a,armeabi-v7a}/
 │   ├── libfrpc.so   — frp client v0.54.0 (Go, кросс-компилирован)
 │   ├── libfrps.so   — frp server v0.61.1
@@ -60,7 +67,8 @@ app/src/main/
 
 ## Известные ограничения / TODO
 
-- ADB Wireless Pairing (SPAKE2+TLS, Android 11+ pairing code) не доведён до конца — протокол разобран (см. историю разработки), но TLS-handshake внутри pairing-пакетов не стабилен. Текущий путь инициализации — через `pm grant`/`su` напрямую.
+- ADB Wireless Pairing (SPAKE2+TLS, Android 11+ pairing code) не доведён до конца — протокол разобран (см. [STATUS.md](STATUS.md)), но TLS-handshake внутри pairing-пакетов не стабилен, а кода этой ветки в репозиториях нет. Текущий путь инициализации — через `pm grant`/`su` напрямую.
+- SOCKS5 поддерживает только COMMAND=CONNECT: UDP ASSOCIATE (QUIC/HTTP3, голосовой трафик) и BIND отклоняются.
 - `AdbManager.tryEnableViaIAdbManager()` использует скрытые hidden API через reflection — может не работать на части прошивок (особенно MIUI/HyperOS).
 - Android 12+ Phantom Process Killer отключается через `WRITE_SECURE_SETTINGS`, но это настройка уровня `Settings.Global` — не проверено на всех версиях HyperOS.
 
