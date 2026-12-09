@@ -33,13 +33,16 @@ case "$MYID" in
      fi ;;
 esac
 # сверка с двумя живыми источниками: CLI-флаг и API запущенного экземпляра
-RAW=$(sh "$ST_BIN" --device-id 2>&1)
+# В v1 это флаг --device-id, в v2 — подкоманда `syncthing device-id`
+# (https://docs.syncthing.net/users/syncthing.html): пробуем обе формы.
+RAW=$(sh "$ST_BIN" device-id 2>&1)
+case "$RAW" in *'unknown'*|*'unrecognized'*|*'no such'*) RAW=$(sh "$ST_BIN" --device-id 2>&1);; esac
 DID=$(printf '%s' "$RAW" | grep -E -o '[A-Z2-7]{4,}(-[A-Z2-7]{4,}){2,}' | head -1)
 if [ -n "$DID" ]; then
-  [ "$DID" = "$MYID" ] && echo "  совпадает с syncthing --device-id" ||
+  [ "$DID" = "$MYID" ] && echo "  совпадает с device-id этой сборки" ||
     echo "  РАСХОЖДЕНИЕ: --device-id даёт $DID, а cert.pem — $MYID"
 elif printf '%s' "$RAW" | grep -q 'unknown flag'; then
-  echo "  --device-id в этой сборке нет (в v2 старые флаги перенесены/сняты) — норма, ID выше"
+  echo "  ни device-id, ни --device-id эта сборка не понимает (v2 сделал из флага подкоманду)"
 elif [ -n "$RAW" ]; then
   echo "  syncthing --device-id молчит: $(printf '%s' "$RAW" | head -1)"
 fi
@@ -52,7 +55,7 @@ if [ -n "$CURLPATH" ]; then
   fi
 fi
 ver=$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' "$CF" 2>/dev/null | head -1)
-[ -n "$ver" ] && echo "  версия конфига: $ver  (у этого бинарника нет --device-id: $(sh "$ST_BIN" --version 2>/dev/null | head -1))"
+[ -n "$ver" ] && echo "  версия config.xml: $ver  (версию сборки покажет sh bin/syncthing-peer show — её знает сам Syncthing)"
 fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
 [ -n "$fp" ] && echo "  отпечаток cert.pem: $fp  (имя, не ID; отличает один комплект ключей от другого)"
 

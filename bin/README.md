@@ -135,9 +135,10 @@ connect-bootstrap.sh[49]: can't create temporary file /data/local/sh69ylni.tmp: 
 Собственный ID в `config.xml` не хранится: это base32 от SHA-256 DER-сертификата, дополненный
 контрольными символами Luhn mod 32 и разбитый на группы по семь символов
 ([device-ids](https://docs.syncthing.net/dev/device-ids.html) [deviceid.go](https://github.com/syncthing/syncthing/blob/main/lib/protocol/deviceid.go)),
-то есть производная от `cert.pem`, а не строка из конфига. У Syncthing есть флаг `--device-id`
-([syncthing#4390](https://github.com/syncthing/syncthing/pull/4390)), но он молча отказывается на
-незнакомых сборках, а REST недоступен, пока не поднят сервис и не найден рабочий `curl` - на
+то есть производная от `cert.pem`, а не строка из конфига. У Syncthing v1 был флаг `--device-id`, в v2 это подкоманда `syncthing device-id`
+([command line](https://docs.syncthing.net/users/syncthing.html)) — статус пробует обе формы.
+([syncthing#4390](https://github.com/syncthing/syncthing/pull/4390)), но на незнакомом
+диалекте CLI он молчит, а REST недоступен, пока не поднят сервис и не найден рабочий `curl` - на
 телефоне, где `bin/curl` оказался нулевым, было недоступно ничего. `bin/syncthing-id` делает то же
 самое на чистом `sh`: PEM -> DER (`base64 -d`), `sha256sum`, base32 и контрольные символы; три
 fork на весь расчёт, остальное арифметика шелла.
