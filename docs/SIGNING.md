@@ -17,6 +17,7 @@ Android даёт обновить APK поверх существующей ус
 |---|---|---|
 | v22 (backup-…-r2) | C=IN, O=Meran Kanika, CN=Connect | C5:4A:BC:D1:…:B9:66:B4:35 |
 | v34 | C=IN, O=Meran Kanika, CN=Connect | C5:4A:BC:D1:…:B9:66:B4:35 |
+| v36 (run #18) | C=IN, O=Meran Kanika, CN=Connect | C5:4A:BC:D1:…:B9:66:B4:35 |
 
 Полный отпечаток: `c54abcd12b173618b6077bc2fd89cdeed52e35342f52bbf95f980b86b966b435`
 (не секрет — это публичный сертификат), срок действия до 2054-04-20.

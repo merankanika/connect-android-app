@@ -19,7 +19,8 @@
 Готовые APK — в [GitHub Releases](https://github.com/merankanika/connect-android-app/releases):
 CI режет тег из строки `Connect vN` в `MainActivity.boot()`, файл всегда называется
 `Connect.apk`. Версия в дереве (`releases/Connect-v22.apk`) — старый снапшот, неориентируйтесь
-на него: актуальная версия приложения — **v36**.
+на него: актуальная версия — **v36** (собрана CI, подписана тем же ключом, что v22/v34 — ставится
+поверх без удаления: `adb install -r`). Подробности — [docs/SIGNING.md](docs/SIGNING.md).
 
 ```
 1. Установить APK
