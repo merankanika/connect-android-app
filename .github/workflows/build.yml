@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,6 +28,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y android-sdk-build-tools dalvik-exchange
+
+      - name: Resolve version (единый источник — строка "Connect vN" в MainActivity)
+        id: ver
+        run: |
+          VER=$(grep -oP 'Connect v\K[0-9A-Za-z.]+' app/src/main/java/com/connect/app/MainActivity.java | head -1)
+          VC=$(echo "$VER" | tr -dc '0-9')
+          test -n "$VC" || { echo "не удалось извлечь версию из MainActivity"; exit 1; }
+          echo "name=v$VER"  >> "$GITHUB_OUTPUT"
+          echo "code=$VC"    >> "$GITHUB_OUTPUT"
+          echo "versionName=v$VER  versionCode=$VC"
 
       - name: Download android.jar (API 34)
         run: |
@@ -50,6 +61,8 @@ jobs:
           echo "=== 1: compile resources ==="
           aapt2 compile --dir "$SRC/res" -o "$OUT/compiled_res/"
           aapt2 link -I "$ANDROID_JAR" --manifest "$SRC/AndroidManifest.xml" \
+              --version-name "${{ steps.ver.outputs.name }}" \
+              --version-code "${{ steps.ver.outputs.code }}" \
               -o "$OUT/linked/base.apk" --java "$OUT/" --auto-add-overlay \
               "$OUT"/compiled_res/*.flat
 
@@ -84,6 +97,25 @@ jobs:
               --out build/Connect.apk build/aligned.apk
           apksigner verify build/Connect.apk
 
+      # Подпись критична не для магазина, а для «обновить поверх, не удаляя»: если сертификат
+      # изменится, установка станет возможной только после удаления, с потерей данных приложения
+      # (в т.ч. files/ssh_host_key). Ключ лежит в секретах и мне недоступен — а этот шаг ловит
+      # случайную подмену/ротацию до публикации, а не после.
+      - name: Verify signing certificate fingerprint
+        env:
+          EXPECTED: ${{ vars.CONNECT_CERT_SHA256 }}
+        run: |
+          set -e
+          SHA=$(apksigner verify --print-certs build/Connect.apk \
+                | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          echo "signer SHA-256: $SHA"
+          echo "CERT_SHA256=$SHA" >> "$GITHUB_ENV"
+          if [ -n "$EXPECTED" ] && [ "$(echo "$SHA" | tr 'A-Z' 'a-z')" != "$(echo "$EXPECTED" | tr 'A-Z' 'a-z')" ]; then
+            echo "::error::сертификат подписи не совпадает с ожидаемым ($EXPECTED) — APK не будет опубликован"
+            exit 1
+          fi
+          [ -n "$EXPECTED" ] || echo "::warning::CONNECT_CERT_SHA256 не задан в repository variables — контроль подписи выключен"
+
       - name: Clean up keystore
         if: always()
         run: rm -f /tmp/release.keystore
@@ -106,5 +138,5 @@ jobs:
           gh release create "$TAG" build/Connect.apk \
               --target "${{ github.sha }}" \
               --title "Connect $TAG" \
-              --notes "Автобэкап: коммит ${{ github.sha }}" \
+              --notes "Коммит ${{ github.sha }}. versionCode ${{ steps.ver.outputs.code }}, подпись SHA-256 $CERT_SHA256 (обновляется поверх, без удаления). Обновление: adb install -r Connect.apk" \
               --prerelease
