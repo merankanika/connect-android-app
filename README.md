@@ -131,17 +131,37 @@ cert.pem**, а из них складывается ID устройства ([sy
 индексов — в `files/syncthing-data`, веб-морда на `127.0.0.1:8384`. Хочешь держать ключи в
 приватных данных — положи переопределение в `bin/syncthing-local.sh`, скрипты его подхватят.
 
-Скрипты заливаются на телефон одной командой прямо из репозитория (нужен `bin/curl`):
+Скрипты заливаются прямо на телефон, из репозитория. Одно «но», о котором легко споткнуться:
+обычный `curl`/`wget`/`busybox` на Android **не резолвят имена** — `/etc/resolv.conf` нет, резолвер
+сидит в netd и доступен только через binder-сервис [DnsResolver](https://developer.android.com/reference/android/system/net/resolver/DnsResolver),
+о котором знают системные утилиты, а не статический бинарник из `/data`. Интернет при этом живой
+(Syncthing спокойно доходит до discovery и relays). Ответ всегда код 6, `Could not resolve host`.
+
+Обход — заставить резолвить другого. Для первого файла хватит флага `--resolve` (адреса
+raw/objects.githubusercontent.com — anycast Fastly `185.199.108.133`, стабильны
+годами [dns.google](https://dns.google/resolve?name=raw.githubusercontent.com&type=A)):
 
 ```sh
 cd /data/user/0/com.connect.app/files
-for f in connect-env.sh syncthing syncthing-start syncthing-stop syncthing-status syncthing-restart; do
-  bin/curl -fsSL -o bin/$f "https://raw.githubusercontent.com/merankanika/connect-android-app/main/bin/$f" && echo "+ bin/$f"
+R="--resolve raw.githubusercontent.com:443:185.199.108.133"
+U=https://raw.githubusercontent.com/merankanika/connect-android-app/main
+bin/curl -fsSL $R -o bin/web            $U/bin/web
+bin/curl -fsSL $R -o bin/wget           $U/bin/wget
+bin/curl -fsSL $R -o bin/connect-env.sh $U/bin/connect-env.sh
+chmod 700 bin/web bin/wget bin/connect-env.sh
+# дальше — через раннер: он сам выбирает SOCKS5 приложения, DoH или ту же таблицу
+for f in syncthing syncthing-start syncthing-stop syncthing-status syncthing-restart connect-backup; do
+  sh bin/web -fsSL -o bin/$f $U/bin/$f && echo "+ bin/$f"
 done
-bin/curl -fsSL -o startup/01-syncthing.sh \
-  "https://raw.githubusercontent.com/merankanika/connect-android-app/main/startup/01-syncthing.sh"
-chmod 700 bin/* startup/*
+sh bin/web -fsSL -o startup/01-syncthing.sh $U/startup/01-syncthing.sh
+chmod 700 bin/syncthing* startup/01-syncthing.sh
 ```
+
+`chmod` лучше давать по именам, а не `bin/*`: `bin/busybox` — симлинк на `bb`, и `chmod 700 bin/*`
+на нём падает с `Permission denied` (сам `bb` исполняемый, ничего чинить не надо). В остальном
+`chmod` и не нужен: `HomeSetup.ensureBinExecutable()` раз в минуту довыставляет бит исполнения
+всему, что появилось в `bin/` и `startup/` — например после загрузки по SFTP, которая всегда
+приносит файлы 0644.
 
 ```sh
 bin/syncthing-status      # pid, myID, ВСЕ найденные комплекты ключей, слушатели, ERR/WRN

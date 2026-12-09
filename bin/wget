@@ -1,0 +1,21 @@
+#!/system/bin/sh
+# wget → тонкая надстройка над web: busybox wget резолвит сам (значит падает так же) и
+# вообще не умеет SOCKS5, поэтому единственный рабочий путь — curl с чужим резолвером.
+# Поддерживаются привычные флажки: -O файл, -q, -c, -nv; остальное уходит в curl как есть.
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e"; exit 1; }; . "$_e"
+out=""; quiet=""; cont=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) shift; out="$1" ;;
+    -O*) out=${1#-O} ;;
+    -q|-nv|--quiet) quiet=1 ;;
+    -c) cont="-C -" ;;
+    *) break ;;
+  esac
+  shift
+done
+args=""
+[ -n "$cont" ] && args="$args $cont"
+[ -n "$quiet" ] && args="$args -sS"
+[ -n "$out" ] && args="$args -o $out"
+exec sh "$CONNECT_BIN/web" $args "$@"

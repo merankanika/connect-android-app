@@ -1,0 +1,87 @@
+#!/system/bin/sh
+# web — curl с обходом android-DNS. Аргументы те же, что у curl:  web -o файл https://…
+#
+# Почему без этого никак: Android не отдаёт DNS обычным бинарникам. /etc/resolv.conf нет,
+# резолвер живёт в демоне netd и доступен только через binder-сервис android.system.net.
+# resolver, о котором знает системная libc, но не статический curl/wget/busybox из /data.
+# Отсюда ровно одна ошибка: «Could not resolve host» (код 6) при полностью живом интернете.
+# Лечение — заставить резолвить кого-то другого, четыре способа по убыванию приятности:
+#   1) SOCKS5 самого приложения (--socks5-hostname): домен уезжает в прокси, DNS делает
+#      приложение (DnsResolver, сервер берётся из socks5.conf, там по умолчанию 1.1.1.1);
+#   2) DoH (--doh-url https://1.1.1.1/dns-query) — адрес сервера числом, резолвить нечего;
+#      работает только если curl собран с AsynchDNS и HTTP2;
+#   3) жёсткая таблица --resolve: для raw/objects.githubusercontent.com это anycast
+#      185.199.108.133 (Fastly), адреса стабильны годами;
+#   4) прямой запуск — вдруг резолвер всё-таки есть (LADB, rooted, другой Android).
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e"; exit 1; }; . "$_e"
+
+CURL=${CURL:-$CONNECT_BIN/curl}
+[ -x "$CURL" ] || { echo "нет $CURL — положить бинарник curl в bin/"; exit 1; }
+
+confval() { sed -n "s/^$1=//p" "$CONNECT_CONF/socks5.conf" 2>/dev/null | head -1 | tr -d '\r\n '; }
+socks_up() { grep -qi ":$(printf '%04X' "$1")[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null; }
+
+SP=$(confval port); SP=${SP:-1080}
+SU=$(confval username); SU=${SU:-connect}
+SW=$(confval password)
+
+doh_ok() {
+  f=$("$CURL" -V 2>/dev/null | sed -n 's/^Features: //p')
+  case " $f " in *" AsynchDNS "*) case " $f " in *" HTTP2 "*) return 0 ;; esac ;; esac
+  return 1
+}
+
+# Таблица только для тех хостов, что реально упоминаются в команде. Сырые и objects —
+# anycast Fastly 185.199.108/109/110/111.133, лежат стабильно (проверено DoH-запросом).
+# github.com — 140.82.114.3, но TTL 60 сек: этот адрес может поехать, тогда способ
+# отработает как «не сработал» и web перейдёт к следующему.
+table=""
+for spec in "raw.githubusercontent.com=185.199.108.133" "objects.githubusercontent.com=185.199.108.133" "github.com=140.82.114.3"; do
+  h=${spec%%=*}; ip=${spec##*=}
+  case "$*" in
+    *"$h"*) table="$table --resolve $h:443:$ip --resolve $h:80:$ip" ;;
+  esac
+done
+
+via_socks=""; [ -n "$SW" ] && via_socks="--proxy-user $SU:$SW"; via_socks="--socks5-hostname 127.0.0.1:$SP $via_socks"
+[ -n "$SW" ] || via_socks="--socks5-hostname 127.0.0.1:$SP"
+
+cands=""
+case "${WEB_VIA:-auto}" in
+  direct) cands="direct" ;;
+  socks)  cands="socks" ;;
+  doh)    cands="doh" ;;
+  table)  cands="table" ;;
+  auto)   cands="socks doh table direct" ;;
+  *)      echo "WEB_VIA бывает auto|socks|doh|table|direct"; exit 1 ;;
+esac
+
+run() {
+  label=$1; shift
+  [ -n "$WEB_VERBOSE" ] && echo "web: пробуем $label" >&2
+  "$CURL" "$@"
+  rc=$?
+  # 5/6 — прокси/имя не разрешились, 7 — коннект, 9 — логин на SOCKS5 не принят: пробуем дальше
+  case "$rc" in 0|22|23|26|28|35|36|47|51|52|53|54|55|56|58|59|60|61|62|63|64|65|66|67|68|69|70|71|72|73|74|75|76|77|78|79|80|81|82|83|84|85|90|91|92|93|94|95|96|97) return $rc ;; esac
+  return 255
+}
+
+first=1
+for c in $cands; do
+  case $c in
+    socks) socks_up "$SP" || { [ -n "$WEB_VERBOSE" ] && echo "web: SOCKS5 на $SP не слушается" >&2; continue; }
+           run "SOCKS5 127.0.0.1:$SP" $via_socks "$@"; rc=$? ;;
+    doh)   doh_ok || { [ -n "$WEB_VERBOSE" ] && echo "web: этот curl без AsynchDNS/HTTP2 — DoH недоступен" >&2; continue; }
+           run "DoH 1.1.1.1" --doh-url https://1.1.1.1/dns-query "$@"; rc=$? ;;
+    table) [ -n "$table" ] || { continue; }; run "таблица IP" $table "$@"; rc=$? ;;
+    direct) run "напрямую" "$@"; rc=$? ;;
+  esac
+  [ "$rc" -ne 255 ] && exit $rc
+  first=0
+done
+
+echo "web: ни один способ не сработал. Дальше так:"
+echo "  - включи SOCKS5 в приложении и проверь:  sh bin/web --verbose https://api.ipify.org"
+echo "  - или возьми файлы из репозитория по SFTP (WinSCP), DNS там не нужен"
+echo "  - или явно:  WEB_VIA=table sh bin/web -o файл https://raw.githubusercontent.com/…"
+exit 6

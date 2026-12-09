@@ -488,6 +488,14 @@ Bitwarden/ESET в списках жалоб) и чёрный список по �
   сертификат устройства ([syncthing](https://docs.syncthing.net/users/syncthing.html)) — ID не
   меняется; `syncthing-status` теперь берёт `apikey` из конфига, иначе после пароля REST молчит.
 
+Там же появились `bin/web` и `bin/wget`: на Android сторонний бинарник не знает о резолвере netd
+(нет `/etc/resolv.conf`, DNS только через binder) — отсюда `Could not resolve host` при полностью
+живом интернете. `web` перебирает способы: SOCKS5 приложения с доменным запросом (резолвит сам
+`DnsResolver`, сервер из `socks5.conf`), DoH на `1.1.1.1` (если curl с AsynchDNS+HTTP2), таблица
+`--resolve` для github/raw/objects (anycast `185.199.108.133` [dns.google](https://dns.google/resolve?name=raw.githubusercontent.com&type=A)),
+и только потом прямую попытку; перебивается `WEB_VIA=socks|doh|table|direct`, показывается
+`WEB_VERBOSE=1`. Проверено сборкой аргументов на подставном curl.
+
 Что по-прежнему теряется при удалении и почему это принято осознанно: база индексов Syncthing
 (`files/syncthing-data`) — восстанавливается сканированием папки `Documents` за минуты, и SQLite
 намеренно не переезжает на FUSE-хранилище.
