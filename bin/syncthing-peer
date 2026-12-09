@@ -4,8 +4,8 @@
 # находит и то и другое.
 #
 #   sh bin/syncthing-peer show
-#   sh bin/syncthing-peer drop            # убрать из устройств собственный ID
 #   sh bin/syncthing-peer add <ID> [имя]  # добавить второй конец
+#   sh bin/syncthing-peer name <имя>      # переименовать своё устройство
 #   sh bin/syncthing-peer folder <id> <путь> [ID ...]   # создать папку и расшарить
 #
 # Ключи (key.pem/cert.pem) скрипт не трогает: ID устройства от них не зависит и не меняется.
@@ -41,9 +41,6 @@ pick_scheme() {
   exit 1
 }
 
-flat() { sed ':a;N;$!ba;s/\n/ /g'; }             # JSON с отступами -> одна строка
-each_item() { sed 's/},[[:space:]]*{/}\n{/g'; }  # по объекту на строку
-
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 say() {
@@ -53,6 +50,19 @@ say() {
     *)   echo "  НЕ вышло ($c)"; [ -n "$b" ] && printf '%s\n' "$b" | sed 's/^/    /';;
   esac
   [ "$c" = "403" ] && echo "    403 = пароль на морде есть, а ключа нет: возьми <apikey> из config.xml"
+}
+
+flat() { sed ':a;N;$!ba;s/\n/ /g'; }
+# syncthing отдаёт JSON с отступами и порядком ключей по объявлению структуры, поэтому
+# каждое поле вытаскиваем отдельно: один жадный шаблон на id+label+path ломается, как
+# только порядок меняется (с этим и столкнулся show на папках).
+jattr() { printf '%s' "$1" | sed -n 's|.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*|\1|p'; }
+each_item() { sed 's/},[[:space:]]*{/}\n{/g'; }
+count_key() { sed "s|\"$1\"|\n\"$1\"|g" | grep -c "\"$1\"" || true; }
+
+summary() {
+  d=$(api GET /rest/config/devices); f=$(api GET /rest/config/folders)
+  echo "  теперь: device-записей $(body_of "$d" | flat | count_key deviceID), folder-записей $(body_of "$f" | flat | count_key id)"
 }
 
 cmd=$1; shift || true
@@ -66,23 +76,55 @@ case "$cmd" in
     # «ключ"[^"]*"значение» — пробел и перенос строки попадают в [^"]*.
     echo "== устройства =="
     r=$(api GET /rest/config/devices); say "$r"
-    body_of "$r" | flat | each_item |
-      sed -n 's|.*"deviceID"[^"]*"\([A-Z2-7-]*\)".*"name"[^"]*"\([^"]*\)".*|\1  \2|p' | sed 's/^/  /'
+    body_of "$r" | flat | each_item | while IFS= read -r IT; do
+      idv=$(jattr "$IT" deviceID); nmv=$(jattr "$IT" name)
+      [ -n "$idv" ] || continue
+      own=$( [ "$idv" = "$MYID" ] && echo "   <- локальное устройство (своё)" )
+      echo "  $idv  $nmv$own"
+    done
     echo "== папки =="
     r=$(api GET /rest/config/folders); say "$r"
-    body_of "$r" | flat | each_item |
-      sed -n 's|.*"id"[^"]*"\([^"]*\)".*"label"[^"]*"\([^"]*\)".*"path"[^"]*"\([^"]*\)".*|\1  \2  ->  \3|p' | sed 's/^/  /'
+    body_of "$r" | flat | each_item | while IFS= read -r IT; do
+      fid=$(jattr "$IT" id); lbl=$(jattr "$IT" label); pth=$(jattr "$IT" path); typ=$(jattr "$IT" type)
+      [ -n "$fid$lbl$pth" ] || continue
+      echo "  id=${fid:-<пусто>}  label=${lbl:-<пусто>}  type=${typ:-?}"
+      echo "      path=${pth:-<пусто>}"
+    done
     echo "== кто на связи =="
     r=$(api GET /rest/system/connections); say "$r"
-    body_of "$r" | flat | sed 's|"inferredAddrs".*||' | sed 's/},[[:space:]]*"/}\n"/g' |
-      sed -n 's|^"\([A-Z2-7-]*\)"[[:space:]]*:[[:space:]]*{.*"connected"[^a-z]*\([a-z]*\).*|\1  connected=\2|p' | sed 's/^/  /'
+    # первый элемент приклеен к {"connections":{ — разрываем и там, и после каждой записи
+    body_of "$r" | flat | sed 's|"inferredAddrs".*||' |
+      sed 's/"connections"[[:space:]]*:[[:space:]]*{/"connections":{\n/g; s/},[[:space:]]*"/}\n"/g' |
+      sed -n 's|^[[:space:]]*"\([A-Z2-7-]*\)"[[:space:]]*:[[:space:]]*{.*"connected"[^a-z]*\([a-z]*\).*|\1  connected=\2|p' | sed 's/^/  /'
+    ;;
+
+  name)
+    # Syncthing держит в конфиге запись и о самом устройстве: папки по умолчанию расшарены
+    # на локальный ID, а к каждому упомянутому device нужен верхний element
+    # (https://docs.syncthing.net/users/config.html). Переименовать её можно, удалить нельзя:
+    # после DELETE Syncthing возвращает эту же запись с дефолтным именем.
+    ID=${2:-$MYID}; NAME=$1
+    [ -n "$NAME" ] || { echo "name <имя> [ID]"; exit 1; }
+    echo "переименовываю устройство $ID"
+    PJ=$(printf '{"name":"%s"}' "$(json_escape "$NAME")")
+    say "$(api PATCH "/rest/config/devices/$ID" "$PJ")"
     ;;
 
   drop)
-    ID=${1:-$MYID}
-    [ -n "$ID" ] || { echo "не знаю собственный ID (syncthing-id молчит)"; exit 1; }
+    ID=$1
+    if [ -z "$ID" ]; then
+      echo "без ID ничего не удаляю. Собственный ID ($MYID) удалять бессмысленно: Syncthing"
+      echo "вернёт эту запись с дефолтным именем. Нужно другое имя - sh bin/syncthing-peer name <имя>"
+      exit 1
+    fi
+    if [ "$ID" = "$MYID" ] && [ "$2" != "--force" ]; then
+      echo "это ID самого устройства; удаление обнулит имя (запись вернётся как localhost)."
+      echo "если нужно именно это: sh bin/syncthing-peer drop $ID --force"
+      exit 1
+    fi
     echo "удаляю устройство $ID из своего списка"
     say "$(api DELETE "/rest/config/devices/$ID")"
+    summary
     ;;
 
   add)
@@ -94,7 +136,8 @@ case "$cmd" in
     j='{"deviceID":"'"$ID"'","name":"'"$(json_escape "$NAME")"'","addresses":["dynamic"],"compression":"metadata","introducer":false}'
     echo "добавляю $ID как «$NAME»"
     say "$(api POST /rest/config/devices "$j")"
-    echo "теперь на второй стороне надо сделать то же самое с ID $MYID и расшарить папку"
+    summary
+    echo "теперь на второй стороне надо сделать то же самое с ID $MYID и расшарить папку с тем же id"
     ;;
 
   folder)
@@ -114,6 +157,7 @@ case "$cmd" in
     j='{"id":"'"$FID"'","label":"'"$(json_escape "$FID")"'","path":"'"$(json_escape "$PATH_")"'","type":"sendreceive","devices":['"$DEV"']}'
     echo "создаю папку $FID -> $PATH_"
     say "$(api POST /rest/config/folders "$j")"
+    summary
     ;;
 
   *)

@@ -26,9 +26,10 @@ case "$MYID" in
   *[!A-Z2-7-]*) echo "  не вычислен: $MYID" ;;
   *) echo "  $MYID   (из $ST_CONF/cert.pem)"
      if [ -f "$CF" ] && grep -q "id=\"$MYID\"" "$CF" 2>/dev/null; then
-       echo "  ВНИМАНИЕ: этот ID записан в конфиге как <device>, то есть телефон добавил сам"
-       echo "  себя. Чаще всего это значит, что config.xml приехал с другого устройства —"
-       echo "  и папки в нём расшарены тоже не тем."
+       echo "  эта же строка есть и в <device>: это нормально для Syncthing v2 — локальный ID"
+       echo "  входит в расшаренные папки, и под него существует верхняя запись"
+       echo "  ([config](https://docs.syncthing.net/users/config.html)). Соседей это не заменяет:"
+       echo "  если в списке больше никого нет, синхронизировать не с кем."
      fi ;;
 esac
 # сверка с двумя живыми источниками: CLI-флаг и API запущенного экземпляра
@@ -37,6 +38,8 @@ DID=$(printf '%s' "$RAW" | grep -E -o '[A-Z2-7]{4,}(-[A-Z2-7]{4,}){2,}' | head -
 if [ -n "$DID" ]; then
   [ "$DID" = "$MYID" ] && echo "  совпадает с syncthing --device-id" ||
     echo "  РАСХОЖДЕНИЕ: --device-id даёт $DID, а cert.pem — $MYID"
+elif printf '%s' "$RAW" | grep -q 'unknown flag'; then
+  echo "  --device-id в этой сборке нет (в v2 старые флаги перенесены/сняты) — норма, ID выше"
 elif [ -n "$RAW" ]; then
   echo "  syncthing --device-id молчит: $(printf '%s' "$RAW" | head -1)"
 fi
@@ -55,20 +58,34 @@ fp=$(sha256sum "$ST_CONF/cert.pem" 2>/dev/null | cut -c1-24)
 
 # Элементы config.xml могут быть многострочными, поэтому сначала схлопываем файл в одну
 # строку и разбираем по элементам, а не по строкам.
-FLAT=$(sed ':a;N;$!ba;s/\n/ /g' "$CF" 2>/dev/null)
+# КомментарииSyncthing пишет в config.xml от руки, и в них бывают образцы тегов —
+# без зачистки они дают фантомную «папку с пустым путём», которая выглядит как настоящая.
+strip_comments() {
+  t=$1
+  while :; do
+    case "$t" in *'<!--'*) ;; *) break;; esac
+    a=${t%%<!--*}; b=${t#*<!--}
+    case "$b" in *'-->'*) b=${b#*-->};; *) break;; esac
+    t="$a$b"
+  done
+  printf '%s' "$t"
+}
+# strip_comments берёт аргумент, а не stdin — через трубу на входе был бы пустой FLAT,
+# и весь отчёт выглядел бы как «конфига нет».
+FLAT=$(strip_comments "$(sed ':a;N;$!ba;s/\n/ /g' "$CF" 2>/dev/null)")
 
 echo "== устройства, записанные в этот конфиг =="
 if [ -n "$FLAT" ] && printf '%s' "$FLAT" | grep -q '<device '; then
   # У тэга может быть перенос строки вместо пробела (config.xml не всегда в одну строку),
   # поэтому нормализуем. <device> внутри <folder> — это расшаренная папка, а не сосед:
   # у него нет name=, по этому и различаем.
-  printf '%s\n' "$FLAT" | sed 's/<device[[:space:]]/\n<device /g' | sed -n 's:^<device \([^>]*\)>.*:\1:p' |
-  while read -r A; do
+  printf '%s\n' "$FLAT" | sed 's/<device[[:space:]]/\n<device /g' | sed -n 's:^<device \([^>]*\)>.*: \1:p' |
+  while IFS= read -r A; do
     DID2=$(printf '%s' "$A" | sed -n 's:.*id="\([^"]*\)".*:\1:p')
     NM=$(printf '%s' "$A" | sed -n 's:.*name="\([^"]*\)".*:\1:p')
     [ -n "$DID2" ] || continue
-    if [ -z "$NM" ]; then TAG="   <- записан внутри <folder>: расшаренная папка, не сосед"
-    elif [ "$DID2" = "$MYID" ]; then TAG="   <- это сам телефон, так делать не надо"
+    if [ -z "$NM" ]; then TAG="   <- внутри <folder>: расшаренная папка, не сосед"
+    elif [ "$DID2" = "$MYID" ]; then TAG="   <- запись о самом телефоне (v2 держит её: папки расшарены на локальный ID)"
     else TAG=""; fi
     echo "  $DID2  $NM$TAG"
   done | sort -u
@@ -98,13 +115,17 @@ grep -o '<address>[^<]*</address>' "$CF" 2>/dev/null | head -6 | sed 's/^/  /'
 
 echo "== папки, которые он собирается синхронизировать =="
 if [ -n "$FLAT" ] && printf '%s' "$FLAT" | grep -q '<folder '; then
-  printf '%s\n' "$FLAT" | sed 's/<folder[[:space:]]/\n<folder /g' | sed -n 's:^<folder \([^>]*\)>.*:\1:p' |
-  while read -r A; do
-    FID=$(printf '%s' "$A" | sed -n 's:.*id="\([^"]*\)".*:\1:p')
-    LBL=$(printf '%s' "$A" | sed -n 's:.*label="\([^"]*\)".*:\1:p')
-    PTH=$(printf '%s' "$A" | sed -n 's:.*path="\([^"]*\)".*:\1:p')
-    TYP=$(printf '%s' "$A" | sed -n 's:.*type="\([^"]*\)".*:\1:p')
-    echo "  id=${FID:-<пусто>}  label=${LBL:-<пусто>}  type=$TYP"
+  NF=$(printf '%s\n' "$FLAT" | sed 's/<folder[[:space:]]/\n<folder /g; s/^[[:space:]]*<//' | grep -c '^<folder ')
+  printf '%s\n' "$FLAT" | sed 's/<folder[[:space:]]/\n<folder /g' | sed -n 's:^<folder \([^>]*\)>.*: \1:p' |
+  while IFS= read -r A; do
+    FID=$(printf '%s' "$A" | sed -n 's:.*[[:space:]]id="\([^"]*\)".*:\1:p')
+    LBL=$(printf '%s' "$A" | sed -n 's:.*[[:space:]]label="\([^"]*\)".*:\1:p')
+    PTH=$(printf '%s' "$A" | sed -n 's:.*[[:space:]]path="\([^"]*\)".*:\1:p')
+    TYP=$(printf '%s' "$A" | sed -n 's:.*[[:space:]]type="\([^"]*\)".*:\1:p')
+    # нет ни id, ни label, ни path - это не папка, а обломок разбора: молчим, иначе отчёт
+    # выглядит как «на телефоне есть папка с пустым путём», хотя её там нет.
+    [ -n "$FID$LBL$PTH" ] || continue
+    echo "  id=${FID:-<пусто>}  label=${LBL:-<пусто>}  type=${TYP:-?}"
     echo "      path=${PTH:-<пусто>}"
     case "$PTH" in
       '') echo "      путь пустой — Syncthing подставит default (см. paths выше), а это внутренние данные приложения" ;;
@@ -114,8 +135,9 @@ if [ -n "$FLAT" ] && printf '%s' "$FLAT" | grep -q '<folder '; then
     esac
   done
 else
-  echo "  ни одной <folder>: расшарить нечего"
+  NF=0
 fi
+[ "${NF:-0}" != "0" ] && echo "  записей <folder> в XML: $NF — сверь с «папки» в sh bin/syncthing-peer show, там отвечает сам Syncthing"
 
 echo "== подозрительные файлы в bin/ =="
 z=0
