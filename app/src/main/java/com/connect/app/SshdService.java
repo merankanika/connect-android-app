@@ -26,11 +26,11 @@ public class SshdService extends Service {
         // с RemoteServiceException.
         startForeground(2,notif("SSH starting..."));
         if(ACTION_STOP.equals(intent!=null?intent.getAction():null)){
-            userStopped=true; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,false).apply();
+            userStopped=true; pref(false);
             synchronized(lock){ kill(); }
             stopSelf(); return START_NOT_STICKY;
         }
-        userStopped=false; keyRetried=false; getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,true).apply();
+        userStopped=false; keyRetried=false; pref(true);
         synchronized(lock){ if(alive(sshdProcess)){Log.d(TAG,"sshd alive, skip");return START_STICKY;} }
         new Thread(new Runnable(){public void run(){launch();}},"sshd-launcher").start();
         return START_STICKY;
@@ -49,7 +49,7 @@ public class SshdService extends Service {
                 if(userStopped)break;
                 if(!getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).getBoolean(PREF_SSHD_RUN,false))break;
                 synchronized(lock){
-                    if(alive(sshdProcess)){processAlive=true;continue;}
+                    if(alive(sshdProcess)){processAlive=true;heartbeat("watchdog");continue;}
                     long now=SystemClock.elapsedRealtime();
                     if(sshdProcess!=null){Log.w(TAG,"sshd-lite упал, перезапускаюсь");sshdProcess=null;processAlive=false;backoff.died(now);}
                     if(!backoff.ready(now))continue;
@@ -66,7 +66,7 @@ public class SshdService extends Service {
             // Обязательно гасим pref и флаг "пользователь остановил": иначе onDestroy увидит
             // sshd_run=true, разослёт RESTART_SSHD, вотчдог снова вызовет launch() — и так по кругу.
             userStopped=true;
-            getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,false).apply();
+            pref(false);
             Log.i(TAG,"sshd выключен в sshd.conf (enabled=false) — останавливаюсь");
             stopSelf(); return;
         }
@@ -100,7 +100,7 @@ public class SshdService extends Service {
             // ENV=profile.sh пробовали для автозагрузки на mksh, но это меняет вид приглашения
             // (путь пропадает из PS1) - больше не ставим, активация остаётся ". bin/profile.sh" вручную.
             sshdProcess=pb.start();
-            processAlive=true; backoff.started(SystemClock.elapsedRealtime());
+            processAlive=true; backoff.started(SystemClock.elapsedRealtime()); heartbeat("SSH :"+cfg.port);
             Log.i(TAG,"sshd-lite started: port="+cfg.port+" user="+cfg.username);
             updateNotif("SSH :"+cfg.port+" ["+cfg.username+"] ✓");
             drain(sshdProcess,key);
@@ -170,6 +170,17 @@ public class SshdService extends Service {
             }
         }catch(IOException ignored){}
     }},"sshd-drain");t.setDaemon(true);t.start();}
+    /** pref + файл-дубл: флаг должен видеть и процесс :guard (см. Wanted). */
+    private void pref(boolean v){
+        getSharedPreferences(FrpService.PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SSHD_RUN,v).apply();
+        Wanted.setFlag(this,Wanted.SSHD,v);
+        heartbeat(v?"запрошен":"остановлен");
+        try{ Guard.reevaluate(this); }catch(Exception e){Log.e(TAG,"guard: "+e);}
+    }
+    private void heartbeat(String note){
+        Wanted.patch(this,Wanted.STATE_SSHD,"alive",processAlive?"1":"0","note",note,
+            "pid",String.valueOf(android.os.Process.myPid()));
+    }
     private void kill(){
         processAlive=false;
         if(sshdProcess==null)return;

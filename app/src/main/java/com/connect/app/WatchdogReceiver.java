@@ -4,26 +4,28 @@ import android.app.PendingIntent;
 import android.content.*;
 import android.os.*;
 import android.util.Log;
+/**
+ * Широковещательный «будильщик»: alarm, загрузка, подключение питания, разблокировка,
+ * замена пакета. Живёт в отдельном процессе :guard (см. манифест), поэтому срабатывает и
+ * тогда, когда основной процесс убит или завис в краш-цикле.
+ */
 public class WatchdogReceiver extends BroadcastReceiver {
     private static final String TAG = "Connect.Watchdog";
-    private static final String ACTION_ALARM = "com.connect.app.WATCHDOG_ALARM";
-    private static final int ALARM_CODE = 0xC0DE;
+    static final String ACTION_ALARM = "com.connect.app.WATCHDOG_ALARM";
+    static final int ALARM_CODE = 0xC0DE;
     private static final long ALARM_INTERVAL = 60 * 1000L; // было 3 мин - резервная сеть чаще ловит падения
     @Override
     public void onReceive(Context ctx, Intent intent) {
         String action = intent != null ? intent.getAction() : null;
         Log.d(TAG, "onReceive: " + action);
-        if ("com.connect.app.RESTART_SSHD".equals(action)) {
-            if (SshdService.isRunning(ctx)) reviveSshd(ctx);
-            return;
-        }
-        if (!FrpService.shouldRun(ctx)) return;
-        reviveFrp(ctx);
-        if (SshdService.isRunning(ctx)) reviveSshd(ctx);
-        scheduleAlarm(ctx);
-        // Только ACTION_BOOT_COMPLETED: LOCKED_BOOT_COMPLETED приходит до разблокировки,
-        // где и /sdcard, и SharedPreferences недоступны (receiver не directBootEnabled).
-        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+        boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(action);
+        try {
+            // Guard.check сам решает, что поднимать (по флагам Wanted), и переставляет будильник
+            // с джобой. Если ничего не запрошено — он ничего не трогает, только пишет диагностику.
+            Guard.check(ctx, boot ? "boot" : action);
+            if (boot) Guard.schedule(ctx);   // будильники AlarmManager перезагрузку НЕ переживают
+        } catch (Exception e) { Log.e(TAG, "check: " + e); }
+        if (boot) {
             new Thread(new Runnable() { public void run() {
                 try { Thread.sleep(60000); } catch (Exception ignored) {}
                 new SelfInit(ctx).run(new SelfInit.Callback() {
@@ -33,20 +35,6 @@ public class WatchdogReceiver extends BroadcastReceiver {
                 });
             }}, "boot-init").start();
         }
-    }
-    public static void reviveFrp(Context ctx) {
-        try {
-            Intent s = new Intent(ctx, FrpService.class);
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(s);
-            else ctx.startService(s);
-        } catch (Exception e) { Log.e(TAG, "reviveFrp: " + e); }
-    }
-    public static void reviveSshd(Context ctx) {
-        try {
-            Intent s = new Intent(ctx, SshdService.class);
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(s);
-            else ctx.startService(s);
-        } catch (Exception e) { Log.e(TAG, "reviveSshd: " + e); }
     }
     public static void scheduleAlarm(Context ctx) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);

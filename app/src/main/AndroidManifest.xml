@@ -28,7 +28,12 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.Connect"
         android:extractNativeLibs="true">
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+        <!-- excludeFromRecents: на MIUI/HyperOS свайп карточки в «Недавних» = force-stop, а вместе
+             с ним система снимает pending-интенты и приложение перестаёт получать любые широковещательные
+             рассылки, пока его снова не откроют руками. Именно это даёт «не восстанавливается, пока сам
+             не запустишь». Задачу, которой нет в Recents, свайпом не убить. -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
+            android:excludeFromRecents="true" android:noHistory="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -36,7 +41,9 @@
         </activity>
         <service android:name=".FrpService" android:enabled="true" android:exported="false" android:stopWithTask="false" />
         <service android:name=".SshdService" android:enabled="true" android:exported="false" android:stopWithTask="false" />
-        <service android:name=".ConnectAccessibilityService" android:exported="true"
+        <!-- :guard — отдельный процесс стража. Основной могут снять LMK, phantom process killer
+             или краш-цикл; процесс доступности при этом остаётся и поднимает сервисы заново. -->
+        <service android:name=".ConnectAccessibilityService" android:exported="true" android:process=":guard"
             android:label="Connect Tunnel"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -44,7 +51,9 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service" />
         </service>
-        <receiver android:name=".WatchdogReceiver" android:enabled="true" android:exported="true">
+        <service android:name=".GuardJobService" android:enabled="true" android:exported="false"
+            android:process=":guard" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".WatchdogReceiver" android:enabled="true" android:exported="true" android:process=":guard">
             <intent-filter android:priority="999">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.USER_PRESENT" />

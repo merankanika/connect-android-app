@@ -62,6 +62,7 @@ public class FrpService extends Service {
         wl=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Connect:WL");
         wl.setReferenceCounted(false);
         setupPhone();
+        watchNetwork();
         startRefreshWatcher();
         // Выполняется один раз за жизнь процесса (onCreate, а не onStartCommand - тот дёргается
         // и при простых "ревайвах" уже работающего сервиса): симлинк на конфиги, busybox,
@@ -105,7 +106,7 @@ public class FrpService extends Service {
             synchronized(lock){bFrpc.reset();bFrps.reset();bS5.reset();}
         }
         new Thread(new Runnable(){public void run(){ensureAll();}},"launcher").start();
-        startWD(); return START_STICKY;
+        startWD(); return START_STICKY;   // будильник/джобу здесь не переставляем: этот метод дёргается каждые 30 сек вотчдогом
     }
     private boolean alive(java.lang.Process p){if(p==null)return false;try{p.exitValue();return false;}catch(IllegalThreadStateException e){return true;}}
     private void startWD(){if(wdRunning)return;wdRunning=true;wdThread=new Thread(new Runnable(){public void run(){
@@ -237,13 +238,46 @@ public class FrpService extends Service {
         try{BufferedReader br=new BufferedReader(new InputStreamReader(p.getInputStream()));String l;while((l=br.readLine())!=null)Log.d(TAG,"["+n+"] "+l);}catch(IOException ignored){}
     }},"drain-"+n);t.setDaemon(true);t.start();}
     @Override public void onDestroy(){
-        super.onDestroy();wdRunning=false;if(wdThread!=null)wdThread.interrupt();
+        super.onDestroy();unwatchNetwork();wdRunning=false;if(wdThread!=null)wdThread.interrupt();
         refreshRunning=false;if(refreshThread!=null)refreshThread.interrupt();
         try{if(tm!=null&&psl!=null)tm.listen(psl,PhoneStateListener.LISTEN_NONE);}catch(Exception ignored){}
         stopAll();
         if(!stopped){Intent i=new Intent("com.connect.app.RESTART_SERVICE");i.setPackage(getPackageName());sendBroadcast(i);}
     }
     @Override public void onLowMemory(){super.onLowMemory();if(!wl.isHeld())wl.acquire();}
+    /**
+     * Смена сети (Wi-Fi↔LTE, обрыв на минуту) — frpc часто остаётся «живым» с мёртвым туннелем:
+     * exitValue() не сработает, а API отвечает running. NetworkCallback даёт сигнал мгновенно,
+     * без ожидания healthCheck раз в минуту.
+     */
+    private void watchNetwork(){
+        try{
+            ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            if(cm==null)return;
+            ncb=new ConnectivityManager.NetworkCallback(){
+                @Override public void onAvailable(Network n){ Log.i(TAG,"сеть появилась/сменилась — переподключаю frpc"); onNetChange(); }
+                @Override public void onLost(Network n){ Log.w(TAG,"сеть потеряна: frpc продолжит сам (loginFailExit=false)"); }
+            };
+            cm.registerDefaultNetworkCallback(ncb);
+        }catch(Exception e){Log.w(TAG,"network callback: "+e);}
+    }
+    private void onNetChange(){
+        new Thread(new Runnable(){public void run(){
+            if(stopped)return;
+            synchronized(lock){
+                noReplyFails=0;notRunFails=0;
+                if(frpcP!=null){kill(frpcP,"frpc");frpcP=null;bFrpc.reset();}
+            }
+            ensureAll();
+        }},"net-change").start();
+    }
+    private ConnectivityManager.NetworkCallback ncb;
+    private void unwatchNetwork(){
+        try{ ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            if(cm!=null&&ncb!=null)cm.unregisterNetworkCallback(ncb);
+        }catch(Exception ignored){}
+        ncb=null;
+    }
     private void stopAll(){
         synchronized(lock){
             kill(frpcP,"frpc");frpcP=null;kill(frpsP,"frps");frpsP=null;
@@ -283,9 +317,28 @@ public class FrpService extends Service {
         // зелёное "работает", когда frpc даже не поднимался (битый конфиг, падение, backoff).
         String txt=sb.length()>0?sb.toString():(frpcNote.length()>0?frpcNote:"ожидание frpc");
         state=txt;frpcAlive=alive(frpcP);
+        heartbeat(txt);
         NotificationManager nm=getSystemService(NotificationManager.class);if(nm!=null)nm.notify(NOTIF_ID,notif(txt));
     }
-    private void pref(boolean v){getSharedPreferences(PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SHOULD_RUN,v).apply();}
+    /**
+     * Публикуем живость для процесса :guard и для UI: статические поля между процессами не
+     * разделяются, поэтому страж читает не их, а этот файл (pid заодно показывает, что основной
+     * процесс перезапускали).
+     */
+    private void heartbeat(String note){
+        long now=System.currentTimeMillis();
+        if(now-lastHeartbeat<25000L&&note.equals(lastNote))return;
+        lastHeartbeat=now;lastNote=note;
+        Wanted.patch(this,Wanted.STATE_FRP,"alive",frpcAlive?"1":"0","note",note,
+            "pid",String.valueOf(android.os.Process.myPid()),
+            "uptime",String.valueOf(SystemClock.elapsedRealtime()));
+    }
+    private long lastHeartbeat=0L; private String lastNote="";
+    private void pref(boolean v){
+        getSharedPreferences(PREFS_NAME,MODE_PRIVATE).edit().putBoolean(PREF_SHOULD_RUN,v).apply();
+        Wanted.setFlag(this,Wanted.FRP,v);   // то же самое в файле: :guard читает свои SharedPreferences иначе
+        try{ Guard.reevaluate(this); }catch(Exception e){Log.e(TAG,"guard: "+e);}
+    }
     public static boolean shouldRun(Context ctx){return ctx.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE).getBoolean(PREF_SHOULD_RUN,false);}
     public IBinder onBind(Intent i){return null;}
 }

@@ -19,15 +19,21 @@
 Готовые APK — в [GitHub Releases](https://github.com/merankanika/connect-android-app/releases):
 CI режет тег из строки `Connect vN` в `MainActivity.boot()`, файл всегда называется
 `Connect.apk`. Версия в дереве (`releases/Connect-v22.apk`) — старый снапшот, неориентируйтесь
-на него: актуальная версия приложения — **v35**.
+на него: актуальная версия приложения — **v36**.
 
 ```
 1. Установить APK
-2. Создать /sdcard/Documents/Connect/frpc.toml (см. frpc.toml.example, создаётся автоматически)
+2. Создать /sdcard/Documents/Connect/frpc.toml (файл с заглушками создаётся сам при первом запуске)
 3. START FRP → START SSH
-4. ⚡ INIT — выдать WRITE_SECURE_SETTINGS без USB
+4. ⚡ INIT — выдать WRITE_SECURE_SETTINGS (на root-устройстве заодно снимет Doze/appops/standby)
 5. Настройки → Спец. возможности → Connect → ВКЛ
+6. Один раз с компьютера (без этого Android будит приложение только после ручного открытия):
+     adb shell sh /sdcard/Documents/Connect/init_connect.sh
 ```
+
+Скрипт из шага 6 генерируется приложением (`Hardening`): Doze-whitelist, `appops
+RUN_ANY_IN_BACKGROUND allow`, `am set-standby-bucket active` и снятие лимита phantom-процессов
+через `device_config`. Проверка живучести — в логе приложения строка `страж:` (кнопка «💾 лог»).
 
 Дефолтные SSH-credentials: `connect` / `Myconnect` (порт 8022) — меняются в `sshd.conf`.
 
@@ -50,6 +56,9 @@ app/src/main/
 │   ├── AdbInitManager.java        — обёртка над SelfInit
 │   ├── AdbManager.java            — попытка запуска ADB daemon через Binder
 │   ├── WatchdogReceiver.java      — AlarmManager (1 мин), BOOT_COMPLETED, MY_PACKAGE_REPLACED
+│   ├── Guard.java / GuardJobService.java — страж: джоба раз в 15 мин + диагностика живучести
+│   ├── Wanted.java                — межпроцессные флаги «что должно работать» и state-файлы
+│   ├── Hardening.java             — init_connect.sh: Doze/appops/standby/phantom-лимиты
 │   └── ConnectAccessibilityService.java — доп. уровень живучести (проверка раз в 30 сек)
 ├── jniLibs/{arm64-v8a,armeabi-v7a}/
 │   ├── libfrpc.so   — frp client v0.54.0 (Go, кросс-компилирован)
@@ -66,6 +75,11 @@ app/src/main/
 полная картина там.
 
 ## Известные ограничения / TODO
+
+- **После `adb shell am force-stop` (и свайпа карточки на части прошивок) приложение не воскреснет
+  само** — это не баг вотчдога, а stopped-состояние Android: система снимает pending-интенты и не
+  доставляет приложению широковещательные рассылки до следующего ручного запуска. С v36 активность
+  исключена из Recent, чтобы этот путь вообще не срабатывал случайно.
 
 - ADB Wireless Pairing (SPAKE2+TLS, Android 11+ pairing code) не доведён до конца — протокол разобран (см. [STATUS.md](STATUS.md)), но TLS-handshake внутри pairing-пакетов не стабилен, а кода этой ветки в репозиториях нет. Текущий путь инициализации — через `pm grant`/`su` напрямую.
 - SOCKS5 поддерживает только COMMAND=CONNECT: UDP ASSOCIATE (QUIC/HTTP3, голосовой трафик) и BIND отклоняются.

@@ -1,8 +1,6 @@
 package com.connect.app;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
-import android.content.Intent;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -27,33 +25,8 @@ public class ConnectAccessibilityService extends AccessibilityService {
         Log.i(TAG, "Accessibility watchdog active");
     }
     private void check() {
-        if (!FrpService.shouldRun(this)) return;
-        if (!isRunning("com.connect.app.FrpService")) {
-            try {
-                Intent i = new Intent(this, FrpService.class);
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
-                else startService(i);
-                Log.w(TAG, "FrpService revived by accessibility");
-            } catch (Exception e) { Log.e(TAG, "revive frp: " + e); }
-        }
-        if (SshdService.isRunning(this) && !isRunning("com.connect.app.SshdService")) {
-            try {
-                Intent i = new Intent(this, SshdService.class);
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
-                else startService(i);
-                Log.w(TAG, "SshdService revived by accessibility");
-            } catch (Exception e) { Log.e(TAG, "revive sshd: " + e); }
-        }
-    }
-    private boolean isRunning(String cls) {
-        android.app.ActivityManager am =
-            (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
-        if (am == null) return false;
-        for (android.app.ActivityManager.RunningServiceInfo s :
-                am.getRunningServices(Integer.MAX_VALUE)) {
-            if (cls.equals(s.service.getClassName())) return true;
-        }
-        return false;
+        // rearm=false: вотчдог крутится каждые 30 сек и не должен наступать будильник (см. Guard.check)
+        try { Guard.check(this, "a11y", false); } catch (Exception e) { Log.e(TAG, "check: " + e); }
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
     @Override public void onInterrupt() {}

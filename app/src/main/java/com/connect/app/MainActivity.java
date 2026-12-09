@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();try{updateUI();uiH.removeCallbacks(uiTick);uiH.postDelayed(uiTick,2000);}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();try{uiH.removeCallbacks(uiTick);}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v35 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v36 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -56,7 +56,22 @@ public class MainActivity extends Activity {
             if(en!=null&&en.contains(getPackageName()))log("✓ Спец. возможности: активны");
             else{log("⚠ Спец. возможности: не включены");log("  Настройки → Спец. возможности → Connect → ВКЛ");}
         }catch(Exception ignored){}
+        guardStatus();
         miuiHint();
+    }
+    /** Пробуждение стража при каждом открытии приложения + что видно по ограничениям системы. */
+    private void guardStatus(){
+        try{
+            Guard.check(this,"activity");              // rearm: после force-stop только открытие приложения всё переставляет
+            log("страж: "+Guard.diag(this));
+            int b=Guard.bucket(this);
+            if(b>20){
+                log("⊕ App Standby bucket = "+Guard.bucketName(b)+": система режет будильники и джобы приложения.");
+                log("  Снять один раз (нужен adb shell, root не обязателен):");
+                log("  adb shell sh /sdcard/Documents/Connect/"+Hardening.SCRIPT_NAME);
+            }
+            if(!Guard.jobScheduled(this))log("⊕ периодическая джоба не поставлена — проверит следующий запуск FRP/Activity");
+        }catch(Exception e){Log.e(TAG,"guardStatus: "+e);}
     }
     private void showCfg(){
         try{File fc=ConfigReader.getFrpcConfig();if(fc==null)log("  frpc.toml не найден");
@@ -109,7 +124,7 @@ public class MainActivity extends Activity {
     private void doStart(){
         log("Запуск FRP..."); Intent s=new Intent(this,FrpService.class);s.putExtra(FrpService.EXTRA_MANUAL,true);
         if(Build.VERSION.SDK_INT>=26)startForegroundService(s);else startService(s);
-        WatchdogReceiver.scheduleAlarm(this);
+        Guard.schedule(this);   // будильник + периодическая джоба: после force-stop это единственное, что нас будит
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){updateUI();}},500);
     }
     private void doStop(){

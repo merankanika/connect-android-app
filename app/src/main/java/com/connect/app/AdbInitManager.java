@@ -1,6 +1,5 @@
 package com.connect.app;
 import android.content.Context;
-import android.provider.Settings;
 public class AdbInitManager {
     private final Context ctx;
     public interface InitCallback { void onProgress(String m); void onSuccess(String m); void onError(String m); }
@@ -13,8 +12,6 @@ public class AdbInitManager {
             public void onError(String m) { cb.onError(m); }
         });
     }
-    public boolean isInitialized() {
-        try { Settings.Global.putInt(ctx.getContentResolver(),"_chk",1); return true; }
-        catch(Exception e) { return false; }
-    }
+    /** Тот же тест, что и у SelfInit: с записью и удалением, без мусора в Settings.Global. */
+    public boolean isInitialized() { return SelfInit.canWriteGlobal(ctx); }
 }

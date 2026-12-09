@@ -12,25 +12,44 @@ public class SelfInit {
     public SelfInit(Context ctx) { this.ctx = ctx; }
     public void run(Callback cb) {
         cb.onLog("Проверяем текущие права...");
-        if (hasWSS()) { cb.onLog("✓ WRITE_SECURE_SETTINGS уже есть!"); apply(cb); cb.onSuccess(); return; }
+        if (hasWSS()) { cb.onLog("✓ WRITE_SECURE_SETTINGS уже есть!"); apply(cb); afterGrant(cb); cb.onSuccess(); return; }
         cb.onLog("Пробуем pm grant напрямую...");
         if (cmd(cb, new String[]{"pm","grant",ctx.getPackageName(),"android.permission.WRITE_SECURE_SETTINGS"}) && hasWSS()) {
-            cb.onLog("✓ pm grant OK"); apply(cb); cb.onSuccess(); return;
+            cb.onLog("✓ pm grant OK"); apply(cb); afterGrant(cb); cb.onSuccess(); return;
         }
         cb.onLog("Пробуем через su...");
         String c = "pm grant " + ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS";
         if ((cmd(cb, new String[]{"su","0","sh","-c",c}) ||
              cmd(cb, new String[]{"su","-c",c}) ||
              cmd(cb, new String[]{"su","root","sh","-c",c})) && hasWSS()) {
-            cb.onLog("✓ su OK"); apply(cb); cb.onSuccess(); return;
+            cb.onLog("✓ su OK"); apply(cb); afterGrant(cb); cb.onSuccess(); return;
         }
-        cb.onError("Не удалось автоматически (необязательно — приложение работает и без этого).\n\nНа MIUI нужна «Отладка по USB (Настройки безопасности)». Выполни:\nadb shell pm grant " +
-            ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS\n\nИли через SSH:\npm grant " +
-            ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS");
+        Hardening.writeScript(ctx);                     // скрипт полезен и без root
+        cb.onError("Не удалось автоматически (необязательно — туннель, SOCKS5 и SSH работают и без этого).\n\n"
+            + "Выполни ОДИН РАЗ с компьютера (это же снимет Doze/appops-ограничения):\n"
+            + "  adb shell pm grant " + ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS\n"
+            + "  adb shell sh /sdcard/Documents/Connect/" + Hardening.SCRIPT_NAME + "\n\n"
+            + "Либо так же двумя командами по своему же SSH (сессия от uid приложения — appops там не пройдёт, "
+            + "нужен именно adb shell или root).");
     }
-    private boolean hasWSS() {
-        try { Settings.Global.putInt(ctx.getContentResolver(),"_test_"+System.currentTimeMillis(),0); return true; }
-        catch (Exception e) { return false; }
+    /** После успешной выдачи прав — всё, что без root не сделать, и перестановка стража. */
+    private void afterGrant(Callback cb) {
+        try { Hardening.applyViaRoot(ctx, cb); } catch (Exception e) { Log.e(TAG, "hardening: " + e); }
+        try { Guard.schedule(ctx); cb.onLog("  состояние: " + Hardening.verify(ctx)); } catch (Exception e) { Log.e(TAG, "guard: " + e); }
+    }
+    private boolean hasWSS() { return canWriteGlobal(ctx); }
+
+    /**
+     * Проверка права на запись в Settings.Global через запись и УДАЛЕНИЕ своего ключа.
+     * Раньше писали «_test_<timestamp>» / «_chk» и не убирали — каждая проверка оставляла
+     * мусор в системной таблице Settings.Global навсегда.
+     */
+    public static boolean canWriteGlobal(Context ctx) {
+        try {
+            Settings.Global.putString(ctx.getContentResolver(), "connect_wss_probe", "1");
+            try { Settings.Global.delete(ctx.getContentResolver(), "connect_wss_probe"); } catch (Exception ignored) {}
+            return true;
+        } catch (Exception e) { return false; }
     }
     private boolean cmd(Callback cb, String[] args) {
         try {
@@ -47,12 +66,27 @@ public class SelfInit {
     private void apply(Callback cb) {
         try {
             android.content.ContentResolver cr = ctx.getContentResolver();
-            Settings.Global.putInt(cr,"adb_wifi_enabled",1); cb.onLog("✓ ADB WiFi включён");
-            try { Settings.Global.putInt(cr,"adb_port",5555); cb.onLog("✓ ADB порт: 5555"); } catch(Exception ignored){}
-            try { Settings.Global.putString(cr,"settings_enable_monitor_phantom_procs","false"); cb.onLog("✓ Phantom Process Killer отключён"); } catch(Exception ignored){}
-            try { Settings.Global.putString(cr,"max_phantom_processes","2147483647"); } catch(Exception ignored){}
-            try { Settings.Global.putInt(cr,"app_standby_enabled",0); cb.onLog("✓ App standby отключён"); } catch(Exception ignored){}
-        } catch(Exception e) { cb.onLog("settings: "+e.getMessage()); }
+            put(cr, cb, "adb_wifi_enabled", 1, "ADB WiFi включён");
+            put(cr, cb, "adb_port", 5555, "ADB порт: 5555");
+            // Запись max_phantom_processes в Settings.Global ничего не делала: лимит живёт в
+            // DeviceConfig (activity_manager) — этим занимается Hardening.
+            try { Settings.Global.putString(cr, "settings_enable_monitor_phantom_procs", "false");
+                  check(cb, "settings_enable_monitor_phantom_procs", "false", "Phantom Process Killer отключён");
+            } catch (Exception e) { cb.onLog("  phantom flag: " + e.getMessage()); }
+            put(cr, cb, "app_standby_enabled", 0, "App standby отключён");
+        } catch(Exception e) { cb.onLog("settings: " + e.getMessage()); }
         ctx.getSharedPreferences(FrpService.PREFS_NAME,Context.MODE_PRIVATE).edit().putBoolean("adb_initialized",true).apply();
+    }
+    private void put(android.content.ContentResolver cr, Callback cb, String key, int v, String okMsg) {
+        try { Settings.Global.putInt(cr, key, v); check(cb, key, String.valueOf(v), "✓ " + okMsg); }
+        catch (Exception e) { cb.onLog("  " + key + ": " + e.getMessage()); }
+    }
+    /** Только что записали — читаем обратно. PutInt «успешно» без реального эффекта бывает молча. */
+    private void check(Callback cb, String key, String want, String okMsg) {
+        try {
+            String got = Settings.Global.getString(ctx.getContentResolver(), key);
+            if (want.equals(got)) cb.onLog(okMsg);
+            else cb.onLog("  ⚠ " + key + ": записали «" + want + "», читаем «" + got + "»");
+        } catch (Exception e) { cb.onLog("  " + key + " read-back: " + e.getMessage()); }
     }
 }
