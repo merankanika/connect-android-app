@@ -1,0 +1,22 @@
+#!/system/bin/sh
+# Остановка по сохранённому pid: сначала TERM (Syncthing успевает закрыть базу корректно),
+# если не ушёл — KILL.
+. "$(dirname "$0")/connect-env.sh"
+
+p=$(cat "$ST_DATA/st.pid" 2>/dev/null)
+if [ -z "$p" ]; then echo "pid не записан — ничего не останавливаем"; exit 0; fi
+if ! kill -0 "$p" 2>/dev/null; then echo "не запущен (pid $p мёртв)"; rm -f "$ST_DATA/st.pid"; exit 0; fi
+
+kill "$p" 2>/dev/null
+i=0
+while [ "$i" -lt 10 ]; do
+  kill -0 "$p" 2>/dev/null || break
+  sleep 1
+  i=$((i+1))
+done
+if kill -0 "$p" 2>/dev/null; then
+  echo "не реагировал на TERM за 10с — убиваю принудительно"
+  kill -9 "$p" 2>/dev/null
+fi
+rm -f "$ST_DATA/st.pid"
+echo "остановлен (был pid $p)"

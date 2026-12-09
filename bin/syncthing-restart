@@ -1,0 +1,4 @@
+#!/system/bin/sh
+. "$(dirname "$0")/connect-env.sh"
+sh "$CONNECT_BIN/syncthing-stop"
+sh "$CONNECT_BIN/syncthing-start"

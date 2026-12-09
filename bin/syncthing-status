@@ -1,0 +1,24 @@
+#!/system/bin/sh
+. "$(dirname "$0")/connect-env.sh"
+
+echo "== пути (должны совпадать с теми, что были при создании конфига) =="
+"$ST_BIN" paths --config="$ST_CONF" --data="$ST_DATA" 2>&1 | sed 's/^/  /'
+
+echo "== процесс =="
+if [ -f "$ST_DATA/st.pid" ] && kill -0 "$(cat "$ST_DATA/st.pid")" 2>/dev/null; then
+  echo "  жив, pid $(cat "$ST_DATA/st.pid")"
+else
+  echo "  НЕ запущен"
+fi
+ps -A 2>/dev/null | grep '[s]yncthing' | sed 's/^/  ps: /'
+
+echo "== ID устройства =="
+"$ST_BIN" show --config="$ST_CONF" --data="$ST_DATA" 2>/dev/null | head -1 | sed 's/^/  /'
+
+echo "== слушатели из конфига =="
+grep -o '<address>[^<]*</address>' "$ST_CONF/config.xml" 2>/dev/null | head -6 | sed 's/^/  /'
+
+echo "== ERR/WRN из syncthing.log (последние 20 строк) =="
+tail -20 "$ST_LOGDIR/syncthing.log" 2>/dev/null | grep -E 'ERR|WRN' | tail -6 | sed 's/^/  /'
+echo "== хвост stdout.log =="
+tail -6 "$ST_LOGDIR/stdout.log" 2>/dev/null | sed 's/^/  /'

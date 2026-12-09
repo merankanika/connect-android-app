@@ -100,37 +100,179 @@ public class HomeSetup {
     }
 
     /**
-     * Запускает все исполняемые файлы из startup/ по очереди, НЕ дожидаясь завершения
-     * предыдущего (асинхронно) - подходит для долгоживущих процессов вроде будущего Syncthing.
-     * Называй файлы с цифровым префиксом (01-syncthing.sh, 02-...), если важен порядок запуска.
+     * Прогон каталога startup/: каждый исполняемый файл стартует ОТСДЕЛЬНЫМ процессом, мы не
+     * ждём его завершения (файл может быть самим демоном). Это же даёт надзор за сторонними
+     * бинарниками: FrpService периодически зовёт runStartupScriptsThrottled(), а скрипты типа
+     * syncthing-start идемпотентны (проверяют pid-файл), поэтому «уже живое» не дублируется.
+     *
+     * Что тут принципиально (и почему Syncthing раньше не стартовал автоматически):
+     *   - рабочий каталог = files/ (домашняя папка), а не files/startup/: относительные пути
+     *     вида «bin/syncthing-start» в скрипте должны работать ровно так же, как в SSH-сессии;
+     *   - окружение CONNECT_HOME / CONNECT_BIN / CONNECT_CONF + PATH с bin/ и HOME=files/;
+     *   - если файл положен без +x (SFTP создаёт 0644) — ставим +x сами, а не молча пропускаем;
+     *   - если прямой execve не удался (CRLF в shebang → ENOEXEC, кривой interpreter, отсутствие
+     *     права на исполнение на FS) — повторяем запуск через «/system/bin/sh <файл>»;
+     *   - весь вывод уходит в files/startup.log с метками времени: без adb это единственный
+     *     способ увидеть, что там происходит (файл попадает в отчёт «💾 лог»).
      */
-    public static void runStartupScripts(Context ctx, File binDir) {
+    private static long lastPassAt;
+
+    public static void runStartupScripts(Context ctx, File binDir) { runPass(ctx, binDir, "start"); }
+
+    /** Тот же прогон, но не чаще раза в минуту — для периодического надзора. */
+    public static synchronized void runStartupScriptsThrottled(Context ctx, File binDir, String why) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastPassAt < 60000L) return;
+        lastPassAt = now;
+        runPass(ctx, binDir, why);
+    }
+
+    private static synchronized void runPass(Context ctx, File binDir, String why) {
         File dir = ensureStartupDir(ctx);
+        File home = ctx.getFilesDir();
         File[] files = dir.listFiles();
-        if (files == null || files.length == 0) return;
-        Arrays.sort(files, new Comparator<File>() {
+        if (files == null) return;
+        java.util.List<File> run = new java.util.ArrayList<File>();
+        for (File f : files) {
+            if (f.isDirectory() || f.getName().startsWith(".")) continue;
+            run.add(f);
+        }
+        if (run.isEmpty()) return;
+        java.util.Collections.sort(run, new Comparator<File>() {
             public int compare(File a, File b) { return a.getName().compareTo(b.getName()); }
         });
-        String oldPath = System.getenv("PATH");
-        String path = binDir.getAbsolutePath() + (oldPath != null ? ":" + oldPath : "");
-        for (final File f : files) {
-            if (f.isDirectory() || f.getName().startsWith(".") || !f.canExecute()) continue;
-            try {
-                ProcessBuilder pb = new ProcessBuilder(f.getAbsolutePath());
-                pb.directory(dir);
-                pb.redirectErrorStream(true);
-                pb.environment().put("PATH", path);
-                final Process p = pb.start();
-                final String name = f.getName();
-                new Thread(new Runnable() { public void run() {
-                    try {
-                        BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-                        String l; while ((l = br.readLine()) != null) Log.d(TAG, "[startup:" + name + "] " + l);
-                    } catch (IOException ignored) {}
-                }}, "startup-" + name).start();
-                Log.i(TAG, "startup: запущен " + name + " (не дожидаясь завершения)");
-            } catch (Exception e) { Log.e(TAG, "startup " + f.getName() + ": " + e); }
-            // p.waitFor() намеренно не вызываем - переходим к следующему файлу сразу же.
+        String oldPath = null;
+        try { oldPath = System.getenv("PATH"); } catch (Exception ignored) {}
+        for (File f : run) {
+            if (!f.canExecute()) f.setExecutable(true, false);
+            String crlf = crlfInFirstLine(f);
+            String head = "=== " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+                .format(new java.util.Date()) + " [" + why + "] " + f.getName() + " ===";
+            if (crlf != null) head += "  ВНИМАНИЕ: " + crlf;
+            appendLog(home, head + "\n");
+            startOne(ctx, f, home, binDir, oldPath);
         }
+    }
+
+    private static void startOne(final Context ctx, final File f, File home, File binDir, String oldPath) {
+        String[] direct = new String[]{ f.getAbsolutePath() };
+        String[] viaSh = new String[]{ "/system/bin/sh", f.getAbsolutePath() };
+        Process p = null;
+        String how = "exec";
+        try {
+            p = spawn(direct, home, binDir, oldPath);
+        } catch (Exception e1) {
+            appendLog(home, "execve не удался (" + e1 + "), пробую через /system/bin/sh\n");
+            how = "sh";
+            try { p = spawn(viaSh, home, binDir, oldPath); }
+            catch (Exception e2) { appendLog(home, "❌ не запускается и так: " + e2 + "\n"); return; }
+        }
+        appendLog(home, "→ запущен (" + how + "), pid " + pidOf(p) + "\n");
+        final Process fp = p; final String name = f.getName();
+        new Thread(new Runnable() { public void run() {
+            try {
+                BufferedReader br = new BufferedReader(new InputStreamReader(fp.getInputStream()));
+                String l;
+                while ((l = br.readLine()) != null) appendLog(home, "[" + name + "] " + l + "\n");
+                int rc = fp.waitFor();
+                appendLog(home, "[" + name + "] завершился с кодом " + rc + "\n");
+            } catch (Exception ignored) {}
+        }}, "startup-out").start();
+    }
+
+    private static Process spawn(String[] cmd, File home, File binDir, String oldPath) throws IOException {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.directory(home);                       // тот же CWD, что у SSH-сессии
+        pb.redirectErrorStream(true);
+        java.util.Map<String, String> env = pb.environment();
+        env.put("HOME", home.getAbsolutePath());
+        env.put("PATH", binDir.getAbsolutePath() + (oldPath != null && oldPath.length() > 0 ? ":" + oldPath : ""));
+        env.put("CONNECT_HOME", home.getAbsolutePath());
+        env.put("CONNECT_BIN", binDir.getAbsolutePath());
+        env.put("CONNECT_STARTUP", new File(home, "startup").getAbsolutePath());
+        env.put("CONNECT_CONF", ConfigReader.getConfigDir().getAbsolutePath());
+        env.put("TMPDIR", home.getAbsolutePath() + "/tmp");
+        return pb.start();
+    }
+
+    private static String pidOf(Process p) {
+        try { return String.valueOf(reflectPid(p)); } catch (Exception e) { return "?"; }
+    }
+    private static long reflectPid(Process p) throws Exception {
+        java.lang.reflect.Field f = p.getClass().getDeclaredField("pid");
+        f.setAccessible(true);
+        return f.getInt(p);
+    }
+
+    /** CRLF в первой строке ломает shebang (ядро ищет «/system/bin/sh\r») — подсказка в лог. */
+    private static String crlfInFirstLine(File f) {
+        try {
+            FileInputStream in = new FileInputStream(f);
+            byte[] buf = new byte[64];
+            int n = in.read(buf);
+            in.close();
+            if (n <= 0) return null;
+            for (int i = 0; i < n; i++) if (buf[i] == 0x0d) return "в файле символы CR (Windows-перевод строки), пересохрани в LF";
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    public static final String STARTUP_LOG = "startup.log";
+    private static final long LOG_CAP = 200 * 1024L;
+
+    private static synchronized void appendLog(File home, String line) {
+        File f = new File(home, STARTUP_LOG);
+        try {
+            if (f.length() > LOG_CAP) {                 // держим только хвост
+                String tail = tail(home, (int) (LOG_CAP / 2));
+                FileWriter fw = new FileWriter(f); fw.write(tail); fw.close();
+            }
+            FileWriter fw = new FileWriter(f, true); fw.write(line); fw.close();
+        } catch (Exception e) { Log.e(TAG, "startup.log: " + e); }
+    }
+
+    /**
+     * Одна строка для журнала приложения: сколько скриптов лежит и сколько прогонов закончилось
+     * явной неудачей. Без adb это единственный способ понять, что «Syncthing не стартует» —
+     * а главное, почему: подробности лежат в files/startup.log и попадают в «💾 лог».
+     */
+    public static String startupSummary(Context ctx) {
+        File dir = new File(ctx.getFilesDir(), "startup");
+        File[] fs = dir.listFiles();
+        int n = 0;
+        if (fs != null) for (File f : fs) if (f.isFile() && !f.getName().startsWith(".")) n++;
+        File log = new File(ctx.getFilesDir(), STARTUP_LOG);
+        if (!log.exists()) return "скриптов в startup/: " + n + ", прогонов ещё не было";
+        String t = readTail(log, 8000);
+        int bad = occurrences(t, "❌") + occurrences(t, "УМЕР") + occurrences(t, "не запускается");
+        return "скриптов в startup/: " + n + ", неудачных запусков в журнале: " + bad
+            + " (подробности: files/" + STARTUP_LOG + ")";
+    }
+
+    private static int occurrences(String hay, String needle) {
+        int c = 0, i = 0;
+        while ((i = hay.indexOf(needle, i)) >= 0) { c++; i += needle.length(); }
+        return c;
+    }
+
+    /** Хвост startup.log — для экрана и для сохраняемого отчёта. */
+    public static String tail(Context ctx, int maxChars) {
+        File f = new File(ctx.getFilesDir(), STARTUP_LOG);
+        if (!f.exists()) return "startup.log ещё нет";
+        return readTail(f, maxChars);
+    }
+
+    private static String tail(File home, int maxChars) { return readTail(new File(home, STARTUP_LOG), maxChars); }
+
+    private static String readTail(File f, int maxChars) {
+        try {
+            int len = (int) Math.min(f.length(), maxChars);
+            byte[] buf = new byte[len];
+            RandomAccessFile ra = new RandomAccessFile(f, "r");
+            ra.seek(f.length() - len);
+            ra.readFully(buf);
+            ra.close();
+            return new String(buf, "UTF-8");
+        } catch (Exception e) { return "startup.log не читается: " + e; }
     }
 }

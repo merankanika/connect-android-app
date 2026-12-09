@@ -19,7 +19,7 @@
 Готовые APK — в [GitHub Releases](https://github.com/merankanika/connect-android-app/releases):
 CI режет тег из строки `Connect vN` в `MainActivity.boot()`, файл всегда называется
 `Connect.apk`. Версия в дереве (`releases/Connect-v22.apk`) — старый снапшот, неориентируйтесь
-на него: актуальная версия — **v37** (собрана CI, подписана тем же ключом, что v22/v34 — ставится
+на него: актуальная версия — **v38** (собрана CI, подписана тем же ключом, что v22/v34 — ставится
 поверх без удаления: `adb install -r`). Подробности — [docs/SIGNING.md](docs/SIGNING.md).
 
 ```
@@ -31,6 +31,11 @@ CI режет тег из строки `Connect vN` в `MainActivity.boot()`, ф
 6. (опционально, когда есть компьютер) один раз:
      adb shell sh /sdcard/Documents/Connect/init_connect.sh
 ```
+
+Сторонние утилиты (Syncthing, curl, sslocal, busybox) кладутся в `files/bin/`, автозапуск —
+файлами в `files/startup/`: приложение чинит им `+x`, запускает с домашним каталогом `files/`,
+раз в минуту перепроверяет (надзор) и пишет весь вывод в `files/startup.log`. Подробности и
+готовые скрипты — [bin/README.md](bin/README.md).
 
 Без adb и root пункт 6 недоступен — приложение само показывает, чего не хватает: при открытии и
 при неудачном ⚡ INIT печатается чек-лист (`doze`, `WRITE_SECURE_SETTINGS`, standby-bucket, джобы,

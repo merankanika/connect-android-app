@@ -1,0 +1,62 @@
+#!/system/bin/sh
+# Поднимает Syncthing, если он ещё не поднят. Идемпотентен: именно поэтому приложение
+# может звать его периодически (надзор) — живой процесс не продублируется.
+. "$(dirname "$0")/connect-env.sh"
+
+running_pid() {
+  [ -f "$ST_DATA/st.pid" ] || return 1
+  p=$(cat "$ST_DATA/st.pid" 2>/dev/null)
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  echo "$p"
+}
+
+if p=$(running_pid); then
+  echo "уже работает, pid $p (gui $ST_UI)"
+  exit 0
+fi
+
+if [ ! -x "$ST_BIN" ]; then
+  echo "НЕТ ИСПОЛНЯЕМОГО $ST_BIN"
+  echo "  положи бинарник syncthing в bin/ и дай ему +x (приложение само чинит бит на всём в bin/)"
+  exit 1
+fi
+
+# Конфиг создаётся ОДИН РАЗ и только с этими путями. Запуск с другими --config/--data —
+# это другая key.pem, то есть ДРУГОЙ ID устройства, и все расшаренные папки отваливаются.
+if [ ! -f "$ST_CONF/config.xml" ]; then
+  echo "конфига нет — генерирую в $ST_CONF"
+  "$ST_BIN" generate --config="$ST_CONF" --data="$ST_DATA" --no-port-probing >"$ST_LOGDIR/generate.log" 2>&1
+  [ -f "$ST_CONF/config.xml" ] || { echo "generate не удался:"; tail -5 "$ST_LOGDIR/generate.log"; exit 1; }
+fi
+
+bg=""
+[ -x /system/bin/nohup ] && bg="nohup"
+
+$bg "$ST_BIN" serve \
+  --config="$ST_CONF" --data="$ST_DATA" \
+  --no-browser --no-upgrade \
+  --log-file="$ST_LOGDIR/syncthing.log" --log-max-size=5242880 --log-max-old-files=1 \
+  >"$ST_LOGDIR/stdout.log" 2>&1 &
+pid=$!
+echo "$pid" > "$ST_DATA/st.pid"
+
+# Честная проверка: «запустили» и «живёт» — разные вещи. Если процесс умер сразу,
+# печатаем хвосты логов прямо сюда: они попадут в files/startup.log, который виден
+# в приложении без adb.
+i=0
+while [ "$i" -lt 5 ]; do
+  kill -0 "$pid" 2>/dev/null && break
+  sleep 1
+  i=$((i+1))
+done
+
+if kill -0 "$pid" 2>/dev/null; then
+  echo "started, pid $pid"
+  echo "gui: http://$ST_UI/  (снаружи — через FRP-туннель или SOCKS5)"
+else
+  echo "УМЕР сразу после запуска (pid $pid)"
+  echo "--- stdout.log ---"; tail -15 "$ST_LOGDIR/stdout.log" 2>/dev/null
+  echo "--- syncthing.log ---"; tail -15 "$ST_LOGDIR/syncthing.log" 2>/dev/null
+  exit 1
+fi

@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();try{updateUI();uiH.removeCallbacks(uiTick);uiH.postDelayed(uiTick,2000);}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();try{uiH.removeCallbacks(uiTick);}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v37 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v38 — FRP + SSH + SOCKS5 + надзор за bin/"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
         try{
             Guard.check(this,"activity");              // rearm: после force-stop только открытие приложения всё переставляет
             log("страж: "+Guard.diag(this));
+            log("автозапуск: "+HomeSetup.startupSummary(this));
             String cr=CrashGuard.summary(this);
             if(cr.indexOf("крашей не было")<0){ log("⚠ "+cr); log("  подробности: файлы приложения / crash.log"); }
             String[] chk=Hardening.noAdbChecklist(this);
@@ -163,7 +164,9 @@ public class MainActivity extends Activity {
             fw.write("файлы состояния: guard="+Wanted.state(this,Wanted.STATE_GUARD)
                 +" frp="+Wanted.state(this,Wanted.STATE_FRP)
                 +" sshd="+Wanted.state(this,Wanted.STATE_SSHD)+"\n");
+            fw.write("автозапуск: "+HomeSetup.startupSummary(this)+"\n");
             fw.write("crash.log (хвост):\n"+CrashGuard.tail(this,1500)+"\n");
+            fw.write("startup.log (хвост):\n"+HomeSetup.tail(this,3000)+"\n");
             fw.close();
             log("✓ Лог: "+f.getName());Toast.makeText(this,f.getAbsolutePath(),Toast.LENGTH_LONG).show();
         }catch(Exception e){log("❌ "+e.getMessage());}
