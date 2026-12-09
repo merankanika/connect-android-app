@@ -1,4 +1,4 @@
 #!/system/bin/sh
-. "$(dirname "$0")/connect-env.sh"
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e — доли его из репозитория (bin/connect-env.sh), без него пути не определить"; exit 1; }; . "$_e"
 sh "$CONNECT_BIN/syncthing-stop"
 sh "$CONNECT_BIN/syncthing-start"

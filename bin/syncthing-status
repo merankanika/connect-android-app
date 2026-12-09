@@ -1,5 +1,5 @@
 #!/system/bin/sh
-. "$(dirname "$0")/connect-env.sh"
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e — доли его из репозитория (bin/connect-env.sh), без него пути не определить"; exit 1; }; . "$_e"
 
 echo "== пути, которые использует раннер =="
 sh "$ST_BIN" paths 2>&1 | sed 's/^/  /'

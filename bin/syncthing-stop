@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Остановка по сохранённому pid: сначала TERM (Syncthing успевает закрыть базу корректно),
 # если не ушёл — KILL.
-. "$(dirname "$0")/connect-env.sh"
+_e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e — доли его из репозитория (bin/connect-env.sh), без него пути не определить"; exit 1; }; . "$_e"
 
 p=$(cat "$ST_DATA/st.pid" 2>/dev/null)
 if [ -z "$p" ]; then echo "pid не записан — ничего не останавливаем"; exit 0; fi
