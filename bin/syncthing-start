@@ -34,7 +34,7 @@ fi
 bg=""
 [ -x /system/bin/nohup ] && bg="nohup"
 
-# флаги путей deliberately не дублируем: их подставляет раннер, иначе два источника истины.
+# флаги путей не дублируем намеренно: их подставляет раннер, иначе будет два источника истины.
 $bg "$ST_BIN" serve \
   --no-browser --no-upgrade \
   --log-file="$ST_LOGDIR/syncthing.log" --log-max-size=5242880 --log-max-old-files=1 \

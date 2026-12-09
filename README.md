@@ -81,7 +81,66 @@ app/src/main/
 │   ├── libfrps.so   — frp server v0.61.1
 │   └── libsshd.so   — sshd-lite (форк jpillora/sshd-lite, commit 7f42235)
 └── res/
+
+bin/                         — утилиты: что кладётся в files/bin/ на устройстве
+├── syncthing-bin            — бинарник Syncthing (arm64-v8a)
+├── syncthing                — раннер: подставляет --config/--data, см. ниже
+├── connect-env.sh           — один источник путей для всех скриптов
+├── syncthing-start|stop|restart|status
+├── busybox, curl, sslocal   — то, что удобно иметь в SSH-сессии
+startup/                     — шаблоны автозапуска: что кладётся в files/startup/
+└── 01-syncthing.sh
 ```
+
+## Сторонние утилиты: как это запускается и кто за этим следит
+
+Приложение умеет поднимать чужие долгоживущие процессы без root и без adb. Схема из трёх
+уровней, и каждый уровень проверяется отдельно:
+
+**1. `files/bin/` — инструменты.** Любая выгрузка по SFTP попадает в домашнюю папку приложения,
+а `targetSdkVersion=28` (как у Termux) разрешает исполнение файлов из собственных данных.
+Android не вешает `+x` на загруженное по SFTP (файл приходит 0644), поэтому `HomeSetup.ensureBinExecutable()`
+чинит биты на всём в `bin/` при старте сервиса и далее раз в минуту.
+
+**2. `files/startup/` — что должно запуститься.** Файлы вида `NN-имя.sh` исполняются по алфавиту
+каждым отдельным процессом; приложение их не ждёт (демон может жить вечно). Рабочий каталог —
+`files/`, то есть ровно тот же, что у SSH-сессии, плюс переменные `CONNECT_HOME`, `CONNECT_BIN`,
+`CONNECT_CONF`, `CONNECT_STARTUP`. Если прямой `execve` не удался (например, Windows-перевод строк
+ломает shebang → `ENOEXEC`) — файл перезапускается через `/system/bin/sh`. Весь вывод прогона
+пишется в `files/startup.log`, а не в logcat: без adb смотреть больше некуда, и этот же файл
+попадает в отчёт «💾 лог».
+
+**3. Надзор.** Раз в минуту `FrpService` вызывает `runStartupScriptsThrottled()` — тот же прогон
+`startup/`. Чтобы это не множило процессы, стартовые скрипты обязаны быть идемпотентными:
+`syncthing-start` смотрит pid-файл и `kill -0`, и если процесс жив — выходит.
+
+### Syncthing: почему бинарник и скрипт — разные файлы
+
+`bin/syncthing-bin` — это бинарник. `bin/syncthing` — скрипт-раннер, который подставляет
+`--config=$ST_CONF --data=$ST_DATA` (если эти флаги не переданы явно) и при запуске без аргументов
+вызывает `serve`. Разделение принципиальное: Syncthing без флагов берёт домашний каталог по
+умолчанию (`$HOME/.local/state/syncthing`) и при первом запуске **генерирует там новые key.pem и
+cert.pem**, а из них складывается ID устройства ([syncthing-config](https://docs.syncthing.net/users/config.html)).
+Забытый флаг — и ты расшариваешь папки уже с другим устройством; выглядит это ровно как
+«Syncthing не работает». Раннер делает так, что разойтись путями невозможно, а заодно
+не даёт запустить сам себя (если `syncthing-bin` вдруг окажется скриптом).
+
+Пути заданы в одном месте — `bin/connect-env.sh`: конфиг в `Documents/Connect/syncthing-config`
+(правится руками и виден из файлового менеджера, в том числе когда SSH не поднялся), база
+индексов — в `files/syncthing-data`, веб-морда на `127.0.0.1:8384`. Хочешь держать ключи в
+приватных данных — положи переопределение в `bin/syncthing-local.sh`, скрипты его подхватят.
+
+```sh
+bin/syncthing-status      # pid, myID, ВСЕ найденные комплекты ключей, слушатели, ERR/WRN
+bin/syncthing-start       # поднять (если не жив)
+bin/syncthing serve --no-browser   # то же serve, но с правильными путями
+cat files/startup.log     # что реально произошло при автозапуске
+```
+
+Живучесть Syncthing — та же, что у frpc и sshd-lite, с одной поправкой: Android 12 считает
+«phantom»-процессы по cgroup приложения ([PhantomProcessList](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android12-release/services/core/java/com/android/server/am/PhantomProcessList.java)),
+поэтому `nohup` и двойной fork от лимита не спасают — экономим количество процессов и обязательно
+собираем умерших (`waitFor()`), иначе зомби остаётся в этом счёте.
 
 ## Текущее состояние и ToDo
 

@@ -12,7 +12,7 @@ CWD SSH-сессии). Идея: `bin/` — хранилище инструме�
 | `syncthing-bin`, `busybox*`, `curl`, `sslocal*` | человек (SFTP из этой папки) | бинарники под `arm64-v8a` / `armeabi-v7a` |
 | `syncthing` (раннер), `connect-env.sh`, `syncthing-start\|stop\|restart\|status` | человек, источник — эта папка | управление Syncthing |
 | `myip`, `sysinfo`, `profile.sh`, `bb` | **приложение** (`BusyboxSetup`) | перезаписываются при смене `SETUP_VERSION`, руками править бессмысленно |
-| `startup/01-syncthing.sh` | человек, шаблон отсюда → в `files/startup/` | автозапуск; порядок задаёт цифровой префикс |
+| `../startup/01-syncthing.sh` | человек, шаблон → в `files/startup/` | автозапуск; порядок задаёт цифровой префикс |
 
 ## Раннер и бинарник — почему это разные файлы
 
