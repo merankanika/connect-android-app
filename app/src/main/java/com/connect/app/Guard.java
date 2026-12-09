@@ -99,8 +99,7 @@ public class Guard {
             if (contains(js.getAllPendingJobs(), JOB_ID)) return;         // не пересоздавать: сбросит интервал
             JobInfo ji = new JobInfo.Builder(JOB_ID, new ComponentName(ctx, GuardJobService.class))
                 .setPersisted(true)                                        // переживает перезагрузку
-                .setPeriodic(JOB_INTERVAL_MS)
-                .setBackoffCriteria(JobInfo.BACKOFF_POLICY_LINEAR, 10 * 1000L)
+                .setPeriodic(JOB_INTERVAL_MS)                              // backoff — дефолтный (экспоненциальный)
                 .build();
             int r = js.schedule(ji);
             Log.i(TAG, "job #" + JOB_ID + " → " + (r == JobScheduler.RESULT_SUCCESS ? "поставлена" : "ОТКАЗ(" + r + ")"));
@@ -202,17 +201,12 @@ public class Guard {
         } catch (Exception e) { return "никогда"; }
     }
 
-    /** Человекочитаемо для лога Activity: причина, по которой джоба вообще проснулась. */
+    /**
+     * Метка пробуждения по джобе. getReason() и JobParameters.REASON_* — скрытый API (в android.jar
+     * их нет, проверено компилятором), поэтому причину «почему проснулась» берём из факта пробуждения
+     * и periodic-интервала; остальное видно по строке diag() в логе.
+     */
     public static String jobReason(JobParameters p) {
-        try {
-            switch (p.getReason()) {
-                case JobParameters.REASON_DEAD: return "система восстановила мёртвую джобу";
-                case JobParameters.REASON_PERMISSION_CHANGE: return "сменились права";
-                case JobParameters.REASON_UNSCHEDULED: return "была снята";
-                case JobParameters.REASON_EXECUTION_LIMIT: return "упёрлась в лимит выполнения";
-                case JobParameters.REASON_CONNECTIVITY_CHANGED: return "изменилась сеть";
-                default: return "по расписанию/пробуждению";
-            }
-        } catch (Exception e) { return "?"; }
+        try { return "job #" + p.getJobId(); } catch (Exception e) { return "job"; }
     }
 }

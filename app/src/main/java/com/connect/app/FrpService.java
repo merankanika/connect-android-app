@@ -1,5 +1,6 @@
 package com.connect.app;
 import android.app.*; import android.content.*; import android.os.*; import android.telephony.*;
+import android.net.ConnectivityManager; import android.net.Network;
 import android.util.Log;
 import java.io.*; import java.net.*; import java.util.*; import java.util.regex.*;
 public class FrpService extends Service {

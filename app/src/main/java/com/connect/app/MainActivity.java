@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){updateUI();}},500);
     }
     private void doStop(){
-        log("Остановка FRP..."); WatchdogReceiver.cancelAlarm(this);
+        log("Остановка FRP..."); Guard.reevaluate(this);   // снимает стража, только если и SSH больше не нужен
         Intent s=new Intent(this,FrpService.class);s.setAction(FrpService.ACTION_STOP);
         if(Build.VERSION.SDK_INT>=26)startForegroundService(s);else startService(s);
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){updateUI();}},500);

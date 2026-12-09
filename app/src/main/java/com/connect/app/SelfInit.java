@@ -46,10 +46,18 @@ public class SelfInit {
      */
     public static boolean canWriteGlobal(Context ctx) {
         try {
-            Settings.Global.putString(ctx.getContentResolver(), "connect_wss_probe", "1");
-            try { Settings.Global.delete(ctx.getContentResolver(), "connect_wss_probe"); } catch (Exception ignored) {}
-            return true;
-        } catch (Exception e) { return false; }
+            java.lang.reflect.Method canWrite =
+                Settings.Global.class.getMethod("canWrite", android.content.ContentResolver.class);
+            return Boolean.TRUE.equals(canWrite.invoke(null, ctx.getContentResolver()));
+        } catch (Throwable t) {
+            // canWrite недоступен — пробуем записью в один фиксированный ключ и читаем его обратно
+            // (Settings.Global.delete() публичного API не имеет, поэтому ключ остаётся, но один,
+            // а не «_test_<timestamp>» на каждую проверку, как было раньше).
+            try {
+                Settings.Global.putString(ctx.getContentResolver(), "connect_wss_probe", "1");
+                return "1".equals(Settings.Global.getString(ctx.getContentResolver(), "connect_wss_probe"));
+            } catch (Exception e) { return false; }
+        }
     }
     private boolean cmd(Callback cb, String[] args) {
         try {
