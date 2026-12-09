@@ -131,37 +131,42 @@ cert.pem**, а из них складывается ID устройства ([sy
 индексов — в `files/syncthing-data`, веб-морда на `127.0.0.1:8384`. Хочешь держать ключи в
 приватных данных — положи переопределение в `bin/syncthing-local.sh`, скрипты его подхватят.
 
-Скрипты заливаются прямо на телефон, из репозитория. Одно «но», о котором легко споткнуться:
-обычный `curl`/`wget`/`busybox` на Android **не резолвят имена** — `/etc/resolv.conf` нет, резолвер
-сидит в netd и доступен только через binder-сервис [DnsResolver](https://developer.android.com/reference/android/system/net/resolver/DnsResolver),
-о котором знают системные утилиты, а не статический бинарник из `/data`. Интернет при этом живой
-(Syncthing спокойно доходит до discovery и relays). Ответ всегда код 6, `Could not resolve host`.
+### Как положить скрипты на телефон
 
-Обход — заставить резолвить другого. Для первого файла хватит флага `--resolve` (адреса
-raw/objects.githubusercontent.com — anycast Fastly `185.199.108.133`, стабильны
-годами [dns.google](https://dns.google/resolve?name=raw.githubusercontent.com&type=A)):
+Ни сеть, ни DNS для этого не нужны — и хорошо, потому что оба играют против нас. Обычный
+`curl`/`wget`/`busybox` на Android не резолвит имена: `/etc/resolv.conf` отсутствует, резолвер
+отдаётся только через binder-сервис [DnsResolver](https://developer.android.com/reference/android/system/net/resolver/DnsResolver)
+из демона `netd` ([DnsResolver.cpp](https://android.googlesource.com/platform/system/netd/+/master/server/DnsResolver.cpp)),
+о котором статический бинарник из `/data` не знает; интернет при этом живой, и Syncthing спокойно
+доходит до discovery и relay. А heredoc под `mksh` (`/system/bin/sh`) тем более бесполезен: mksh
+реализует его временным файлом в `/data/local`, куда приложению нельзя писать, — `cat` создаёт
+файл нулевым, `chmod 700` проходит, и «запись» выглядит успешной. Дальше этот нулевой файл
+«успешно» исполняется с кодом 0, и начинается охота за фантомами.
 
-```sh
-cd /data/user/0/com.connect.app/files
-R="--resolve raw.githubusercontent.com:443:185.199.108.133"
-U=https://raw.githubusercontent.com/merankanika/connect-android-app/main
-bin/curl -fsSL $R -o bin/web            $U/bin/web
-bin/curl -fsSL $R -o bin/wget           $U/bin/wget
-bin/curl -fsSL $R -o bin/connect-env.sh $U/bin/connect-env.sh
-chmod 700 bin/web bin/wget bin/connect-env.sh
-# дальше — через раннер: он сам выбирает SOCKS5 приложения, DoH или ту же таблицу
-for f in syncthing syncthing-start syncthing-stop syncthing-status syncthing-restart connect-backup; do
-  sh bin/web -fsSL -o bin/$f $U/bin/$f && echo "+ bin/$f"
-done
-sh bin/web -fsSL -o startup/01-syncthing.sh $U/startup/01-syncthing.sh
-chmod 700 bin/syncthing* startup/01-syncthing.sh
-```
+Поэтому всё доставляется **одним самораспаковывающимся файлом**
+[`dist/connect-bootstrap.sh`](https://github.com/merankanika/connect-android-app/blob/main/dist/connect-bootstrap.sh),
+где тела скриптов записаны `printf`-ом по байтам (octal escape: ни временных файлов, ни
+цитирования). Собирается из `bin/` и `startup/` командой `sh tools/make-bootstrap.sh` и
+отказывается строить, если в исходнике попадётся heredoc или CRLF.
 
-`chmod` лучше давать по именам, а не `bin/*`: `bin/busybox` — симлинк на `bb`, и `chmod 700 bin/*`
-на нём падает с `Permission denied` (сам `bb` исполняемый, ничего чинить не надо). В остальном
-`chmod` и не нужен: `HomeSetup.ensureBinExecutable()` раз в минуту довыставляет бит исполнения
-всему, что появилось в `bin/` и `startup/` — например после загрузки по SFTP, которая всегда
-приносит файлы 0644.
+1. WinSCP/SFTP → `connect-bootstrap.sh` в `/data/user/0/com.connect.app/files/`, бинарники
+   (`curl`, при желании `busybox`) — сразу в `bin/`;
+2. `sh connect-bootstrap.sh` → 11 файлов, права 700, и в конце сам вызывается `bin/syncthing-status`;
+3. рапорт проверяется непустотой файла (`-s`), а не кодом `chmod`: пустой файл — это
+   `! bin/web пустой — не записался`, а не `+`.
+
+Тот же контроль вшит в `connect-env.sh`: любой нулевой `syncthing`, `web` или `curl` в `bin/`
+вспоминается в stderr при каждом запуске скрипта. Ручной `chmod` вообще не нужен —
+`HomeSetup.ensureBinExecutable()` раз в минуту довыставляет бит исполнения всему, что появилось в
+`bin/` и `startup/` (загрузка по SFTP всегда приносит 0644). Исключение — `bin/busybox`: это
+симлинк на `bb`, и `chmod 700 bin/*` на нём справедливо падает с `Permission denied`.
+
+Для будущих загрузок из репозитория есть `bin/web` (он же `bin/wget` с флагами wget): способ
+перебирается сам — SOCKS5 приложения с `--socks5-hostname` (резолвит само приложение), DoH на
+`1.1.1.1`, жёсткая таблица `--resolve` (raw/objects.githubusercontent.com — anycast
+`185.199.108.133`, стабильно [dns.google](https://dns.google/resolve?name=raw.githubusercontent.com&type=A)) —
+и только потом прямая попытка. Перебивается `WEB_VIA=socks|doh|table|direct`, подглядывается
+`WEB_VERBOSE=1`.
 
 ```sh
 bin/syncthing-status      # pid, myID, ВСЕ найденные комплекты ключей, слушатели, ERR/WRN

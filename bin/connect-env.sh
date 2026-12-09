@@ -38,3 +38,14 @@ mkdir -p "$ST_CONF" "$ST_DATA" "$ST_LOGDIR" "$CONNECT_TMP" 2>/dev/null
 export HOME="$CONNECT_HOME" TMPDIR="$CONNECT_TMP"
 export STNOUPGRADE=1 GOGC="$ST_GOGC" GOMEMLIMIT="$ST_MEMLIMIT"
 export PATH="$CONNECT_BIN:$PATH"
+
+# Нулевой файл исполняется как пустой скрипт с кодом 0 — самый тихий способ всё сломать
+# (именно так выглядели все наши «завершился с кодом 0»). На Android heredoc не пишет файлы:
+# mksh делает свой временный файл в /data/local, который нам недоступен, поэтому пустоту
+# замечать нужно явно.
+for _z in "$CONNECT_BIN/syncthing" "$CONNECT_BIN/syncthing-start" "$CONNECT_BIN/syncthing-status" \
+          "$CONNECT_BIN/web" "$CONNECT_BIN/curl"; do
+  [ -e "$_z" ] && [ ! -s "$_z" ] &&
+    echo "connect-env: $_z пустой (0 байт) — перенеси его заново, heredoc не записал" >&2
+done
+unset _z

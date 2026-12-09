@@ -77,6 +77,36 @@ bin/syncthing-start && bin/syncthing-status      # ID обязан остать�
 (Симлинк `files/Documents-Connect` → `/sdcard/Documents/Connect` уже есть, так что до переноса
 одно и то же видно с двух путей — это нормально, а не две копии.)
 
+## Почему обычному curl на Android не хватает DNS
+
+`curl: (6) Could not resolve host` при живом интернете — норма, а не поломка связи: в Android нет
+`/etc/resolv.conf`, резолвер сидит в `netd` ([DnsResolver.cpp](https://android.googlesource.com/platform/system/netd/+/master/server/DnsResolver.cpp))
+и доступен только через binder, о котором сторонний статический бинарник не знает. Приложение
+резолвит само ([DnsResolver.java](../app/src/main/java/com/connect/app/DnsResolver.java) — UDP-запрос
+к серверу из `socks5.conf`, по умолчанию 1.1.1.1) и умеет резолвить доменные запросы в SOCKS5
+([Socks5Server.java](../app/src/main/java/com/connect/app/Socks5Server.java)) — отсюда рабочий обход:
+`curl --socks5-hostname 127.0.0.1:1080`. `web` перебирает способы сам, `WEB_VIA=socks|doh|table|direct`
+перебивает выбор, `WEB_VERBOSE=1` показывает, что происходит, `WEB_INSECURE=1` разрешает `-k`,
+если на устройстве нечем проверить сертификат.
+
+## Heredoc на телефоне не работает
+
+`cat > файл` с heredoc под mksh (`/system/bin/sh` в Android) требует временный файл, а делает его
+mksh в `/data/local`, куда приложению писать нельзя. Результат выглядит как успех:
+
+```
+connect-bootstrap.sh[49]: can't create temporary file /data/local/sh69ylni.tmp: Permission denied
+  + bin/connect-env.sh
+```
+
+Файл создан, в нём ноль байт, `chmod 700` прошёл, рапорт напечатан. Дальше этот нулевой файл
+«успешно» исполняется с кодом 0 — и все наши фантомы оттуда: пустой `startup/01-syncthing.sh`
+(«завершился с кодом 0» вместо вердикта раннера), пустой `bin/curl` (curl молчит и ничего не
+скачивает), «Syncthing не стартует автоматически» при работающем процессе. Единственный
+надёжный способ записать текст из-под sshd-lite — `printf` с восьмеричными escape, побайтово:
+так собран `dist/connect-bootstrap.sh` (`sh tools/make-bootstrap.sh`), и сборщик отказывается
+строить, если в исходном файле встретит heredoc или CRLF.
+
 ## Как это автозапускается и кто за этим следит
 
 1. FRP-сервис стартует → `HomeSetup.runPass()` проходит по `files/startup/` по алфавиту и запускает
