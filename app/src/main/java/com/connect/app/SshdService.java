@@ -14,6 +14,7 @@ public class SshdService extends Service {
     private volatile boolean wdRunning=false; private Thread wdThread;
     @Override public void onCreate(){
         super.onCreate();
+        CrashGuard.install(this);
         // Уведомление описывается каналом FrpService. Если SSH поднимают без FRP (вотчдог после
         // загрузки, отдельная кнопка), канал ещё не создан — notification просто теряется.
         FrpService.ensureChannel(this);

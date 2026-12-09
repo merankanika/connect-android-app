@@ -1,5 +1,5 @@
 package com.connect.app;
-import android.content.Context;
+import android.content.Context; import android.content.Intent;
 import android.provider.Settings;
 import android.util.Log;
 import java.io.*;
@@ -115,6 +115,42 @@ public class Hardening {
             }
         }
         return null;
+    }
+
+    /**
+     * Что уже сделано и что человек может включить САМ, без ADB и root. Список печатается
+     * в лог при открытии приложения и когда ⚡ INIT не смог ничего сделать: ориентироваться
+     * на «что пишет приложение» честнее, чем на «что я думаю про настройку системы».
+     */
+    public static String[] noAdbChecklist(Context ctx) {
+        java.util.List<String> l = new java.util.ArrayList<String>();
+        l.add("живучесть без ADB/root:");
+        l.add((Guard.ignoringDoze(ctx) ? "  ✓ " : "  ✗ ") + "батарея: «без ограничений»"
+            + (Guard.ignoringDoze(ctx) ? "" : " → Настройки → Батарея → Списки приложений → Connect → Без ограничений"));
+        l.add((SelfInit.canWriteGlobal(ctx) ? "  ✓ " : "  ○ ") + "WRITE_SECURE_SETTINGS"
+            + (SelfInit.canWriteGlobal(ctx) ? "" : " → в MIUI: Приложения → Разрешения → Другое → «Изменение системных настроек» для Connect (если пункт есть), иначе нужен adb один раз"));
+        int b = Guard.bucket(ctx);
+        l.add((b <= 20 ? "  ✓ " : "  ✗ ") + "App Standby bucket = " + Guard.bucketName(b)
+            + (b <= 20 ? "" : " → открывай Connect раз в 2-3 дня: система держает активные приложения в верхних группах"));
+        l.add((Guard.jobScheduled(ctx) ? "  ✓ " : "  ✗ ") + "джоба по расписанию (15 мин)");
+        l.add((Guard.netJobScheduled(ctx) ? "  ✓ " : "  ○ ") + "джоба «как появится сеть»");
+        l.add((Guard.alarmScheduled(ctx) ? "  ✓ " : "  ✗ ") + "будильник стража (60 сек)");
+        l.add("  ○ MIUI «Автозапуск» и «Контроль фоновой активности → без ограничений» — программно не читаются, проверь руками");
+        return l.toArray(new String[l.size()]);
+    }
+
+    /** Пряник: экран MIUI с автозапуском/разрешениями приложения. false — такого экрана нет (не MIUI). */
+    public static boolean openMiuiPermissionEditor(Context ctx) {
+        try {
+            Intent i = new Intent("miui.intent.action.APP_PERM_EDITOR");
+            i.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity");
+            i.putExtra("extra_pkgname", ctx.getPackageName());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            Log.i(TAG, "miui perm editor нет: " + e.getMessage()); return false;
+        }
     }
 
     /** Что действительно удалось — по признакам, которые видно без root. */

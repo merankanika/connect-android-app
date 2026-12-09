@@ -19,7 +19,7 @@
 Готовые APK — в [GitHub Releases](https://github.com/merankanika/connect-android-app/releases):
 CI режет тег из строки `Connect vN` в `MainActivity.boot()`, файл всегда называется
 `Connect.apk`. Версия в дереве (`releases/Connect-v22.apk`) — старый снапшот, неориентируйтесь
-на него: актуальная версия — **v36** (собрана CI, подписана тем же ключом, что v22/v34 — ставится
+на него: актуальная версия — **v37** (собрана CI, подписана тем же ключом, что v22/v34 — ставится
 поверх без удаления: `adb install -r`). Подробности — [docs/SIGNING.md](docs/SIGNING.md).
 
 ```
@@ -28,9 +28,14 @@ CI режет тег из строки `Connect vN` в `MainActivity.boot()`, ф
 3. START FRP → START SSH
 4. ⚡ INIT — выдать WRITE_SECURE_SETTINGS (на root-устройстве заодно снимет Doze/appops/standby)
 5. Настройки → Спец. возможности → Connect → ВКЛ
-6. Один раз с компьютера (без этого Android будит приложение только после ручного открытия):
+6. (опционально, когда есть компьютер) один раз:
      adb shell sh /sdcard/Documents/Connect/init_connect.sh
 ```
+
+Без adb и root пункт 6 недоступен — приложение само показывает, чего не хватает: при открытии и
+при неудачном ⚡ INIT печатается чек-лист (`doze`, `WRITE_SECURE_SETTINGS`, standby-bucket, джобы,
+будильник) с подсказкой, какой экран MIUI открыть. Тап по стрке «⚡ INIT» ведёт на экран
+разрешений приложения, где на MIUI есть и «Автозапуск», и «Изменение системных настроек».
 
 Скрипт из шага 6 генерируется приложением (`Hardening`): Doze-whitelist, `appops
 RUN_ANY_IN_BACKGROUND allow`, `am set-standby-bucket active` и снятие лимита phantom-процессов

@@ -11,6 +11,7 @@ public class ConnectAccessibilityService extends AccessibilityService {
     private Runnable r;
     @Override public void onServiceConnected() {
         super.onServiceConnected();
+        CrashGuard.install(this);
         AccessibilityServiceInfo i = new AccessibilityServiceInfo();
         i.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
         i.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;

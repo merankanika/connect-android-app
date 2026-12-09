@@ -15,12 +15,14 @@ public class MainActivity extends Activity {
         super.onCreate(s);
         try{
             setContentView(R.layout.activity_main);
+        CrashGuard.install(this);   // стек необработанного исключения — в files/crash.log и в «💾 лог»
             btnStart=(Button)findViewById(R.id.btn_start); btnStop=(Button)findViewById(R.id.btn_stop);
             btnSshStart=(Button)findViewById(R.id.btn_ssh_start); btnSshStop=(Button)findViewById(R.id.btn_ssh_stop);
             btnInit=(Button)findViewById(R.id.btn_init); btnAdb=(Button)findViewById(R.id.btn_adb);
             btnSave=(Button)findViewById(R.id.btn_save_log); btnClear=(Button)findViewById(R.id.btn_clear_log);
             tvStatus=(TextView)findViewById(R.id.tv_status); tvSshStatus=(TextView)findViewById(R.id.tv_ssh_status);
             tvInitStatus=(TextView)findViewById(R.id.tv_init_status);
+        tvInitStatus.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ openAppPermissions(); }});
             svLog=(ScrollView)findViewById(R.id.sv_log); tvLog=(TextView)findViewById(R.id.tv_log);
             btnStart.setOnClickListener(new View.OnClickListener(){public void onClick(View v){safeStart();}});
             btnStop.setOnClickListener(new View.OnClickListener(){public void onClick(View v){safeStop();}});
@@ -37,7 +39,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();try{updateUI();uiH.removeCallbacks(uiTick);uiH.postDelayed(uiTick,2000);}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();try{uiH.removeCallbacks(uiTick);}catch(Exception ignored){}}
     private void boot(){
-        log("Connect v36 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
+        log("Connect v37 — FRP + SSH + SOCKS5"); log("──────────────────────────────");
         if(!hasPerm()){log("⚠ Нажми START для разрешений");}
         else{log("✓ Доступ к файлам OK");ConfigReader.ensureDefaultConfigs();showCfg();}
         try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -64,6 +66,10 @@ public class MainActivity extends Activity {
         try{
             Guard.check(this,"activity");              // rearm: после force-stop только открытие приложения всё переставляет
             log("страж: "+Guard.diag(this));
+            String cr=CrashGuard.summary(this);
+            if(cr.indexOf("крашей не было")<0){ log("⚠ "+cr); log("  подробности: файлы приложения / crash.log"); }
+            String[] chk=Hardening.noAdbChecklist(this);
+            for(int i=0;i<chk.length;i++)log(chk[i]);
             int b=Guard.bucket(this);
             if(b>20){
                 log("⊕ App Standby bucket = "+Guard.bucketName(b)+": система режет будильники и джобы приложения.");
@@ -148,7 +154,17 @@ public class MainActivity extends Activity {
         try{String ts=new SimpleDateFormat("yyyyMMdd_HHmmss",Locale.US).format(new Date());
             File f=new File(ConfigReader.getConfigDir(),"connect_log_"+ts+"_.txt");
             FileWriter fw=new FileWriter(f);fw.write("Connect Log — "+new Date()+"\nDevice: "+Build.MODEL+" Android "+Build.VERSION.RELEASE+"\n──────────────────────────────\n");
-            fw.write(logBuf.toString());fw.close();
+            fw.write(logBuf.toString());
+            fw.write("\n──────── диагностика живучести ────────\n");
+            fw.write(Guard.diag(this)+"\n");
+            fw.write(CrashGuard.summary(this)+"\n");
+            String[] chk=Hardening.noAdbChecklist(this);
+            for(int i=0;i<chk.length;i++)fw.write(chk[i]+"\n");
+            fw.write("файлы состояния: guard="+Wanted.state(this,Wanted.STATE_GUARD)
+                +" frp="+Wanted.state(this,Wanted.STATE_FRP)
+                +" sshd="+Wanted.state(this,Wanted.STATE_SSHD)+"\n");
+            fw.write("crash.log (хвост):\n"+CrashGuard.tail(this,1500)+"\n");
+            fw.close();
             log("✓ Лог: "+f.getName());Toast.makeText(this,f.getAbsolutePath(),Toast.LENGTH_LONG).show();
         }catch(Exception e){log("❌ "+e.getMessage());}
     }
@@ -181,6 +197,15 @@ public class MainActivity extends Activity {
     }
     private boolean hasPerm(){try{if(Build.VERSION.SDK_INT>=30)return Environment.isExternalStorageManager();return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;}catch(Exception e){return true;}}
     private void reqPerm(){try{if(Build.VERSION.SDK_INT>=30){try{startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName())));}catch(Exception e){startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));}}else{requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE},1);}}catch(Exception e){log("Настройки → Приложения → Connect → Разрешения");}}
+    /** Приложения → разрешения приложения: там и «Автозапуск», и «Изменение системных настроек». */
+    private void openAppPermissions(){
+        if(Hardening.openMiuiPermissionEditor(this))return;
+        try{
+            Intent i=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(android.net.Uri.fromParts("package",getPackageName(),null));
+            startActivity(i);
+        }catch(Exception e){Log.e(TAG,"perm screen: "+e);}
+    }
     private void miuiHint(){
         try{String v=(String)Class.forName("android.os.SystemProperties").getMethod("get",String.class).invoke(null,"ro.miui.ui.version.name");
             if(v==null||v.isEmpty())return;

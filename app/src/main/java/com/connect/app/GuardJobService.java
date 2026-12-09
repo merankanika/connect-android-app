@@ -12,8 +12,9 @@ public class GuardJobService extends JobService {
     private static final String TAG = "Connect.GuardJob";
 
     @Override public boolean onStartJob(JobParameters p) {
-        Log.i(TAG, "джоба #" + p.getJobId() + ": " + Guard.jobReason(p));
-        Guard.check(this, "job:" + Guard.jobReason(p));   // check(...) уже переставляет будильник и джобу
+        String why = Guard.jobReason(p);
+        Log.i(TAG, "пробуждение: " + why);
+        Guard.check(this, why);   // check(...) переставляет и будильник, и обе джобы
         return false;   // асинхронной работы нет: check() сам всё раскидывает по потокам
     }
 

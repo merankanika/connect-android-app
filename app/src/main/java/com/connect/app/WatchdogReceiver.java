@@ -16,6 +16,7 @@ public class WatchdogReceiver extends BroadcastReceiver {
     private static final long ALARM_INTERVAL = 60 * 1000L; // было 3 мин - резервная сеть чаще ловит падения
     @Override
     public void onReceive(Context ctx, Intent intent) {
+        CrashGuard.install(ctx);
         String action = intent != null ? intent.getAction() : null;
         Log.d(TAG, "onReceive: " + action);
         boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(action);

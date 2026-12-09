@@ -58,7 +58,8 @@ public class FrpService extends Service {
     public static volatile String state="";
 
     @Override public void onCreate(){
-        super.onCreate(); createChan();
+        super.onCreate();
+        CrashGuard.install(this); createChan();
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
         wl=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Connect:WL");
         wl.setReferenceCounted(false);

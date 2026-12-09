@@ -24,13 +24,16 @@ public class SelfInit {
              cmd(cb, new String[]{"su","root","sh","-c",c})) && hasWSS()) {
             cb.onLog("✓ su OK"); apply(cb); afterGrant(cb); cb.onSuccess(); return;
         }
-        Hardening.writeScript(ctx);                     // скрипт полезен и без root
-        cb.onError("Не удалось автоматически (необязательно — туннель, SOCKS5 и SSH работают и без этого).\n\n"
-            + "Выполни ОДИН РАЗ с компьютера (это же снимет Doze/appops-ограничения):\n"
-            + "  adb shell pm grant " + ctx.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS\n"
-            + "  adb shell sh /sdcard/Documents/Connect/" + Hardening.SCRIPT_NAME + "\n\n"
-            + "Либо так же двумя командами по своему же SSH (сессия от uid приложения — appops там не пройдёт, "
-            + "нужен именно adb shell или root).");
+        // Ни pm grant, ни su не прошли: на незадрейченном устройстве без ADB это ожидаемо.
+        // Говорим, что уже работает без этих прав, и что человек может включить сам.
+        Hardening.writeScript(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Автоматически не вышло — без ADB и root это нормально. Туннель, SOCKS5 и SSH работают и без этих прав.\n\n");
+        String[] chk = Hardening.noAdbChecklist(ctx);
+        for (int i = 0; i < chk.length; i++) sb.append(chk[i]).append("\n");
+        sb.append("\nСкрипт для ADB уже лежит в /sdcard/Documents/Connect/" + Hardening.SCRIPT_NAME
+            + " — прогонишь одним `adb shell sh <путь>`, когда adb будет под рукой.");
+        cb.onError(sb.toString());
     }
     /** После успешной выдачи прав — всё, что без root не сделать, и перестановка стража. */
     private void afterGrant(Callback cb) {

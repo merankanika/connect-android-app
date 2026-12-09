@@ -27,6 +27,10 @@ import java.util.Map;
 public class Guard {
     private static final String TAG = "Connect.Guard";
     public static final int JOB_ID = 4711;
+    /** Вторая джоба — без периодичности, но с сетевым условием: система сама запустит её,
+     *  как только появится связь (и после перезагрузки). С 7.0 статический приёмник
+     *  CONNECTIVITY_CHANGE не вызывается, а джоба с сетевым условием — штатный способ. */
+    public static final int JOB_ID_NET = 4712;
     public static final long JOB_INTERVAL_MS = 15 * 60 * 1000L;   // меньше 15 мин система не даёт
 
     public static final String STATE = Wanted.STATE_GUARD;
@@ -49,7 +53,8 @@ public class Guard {
         } catch (Exception e) { Log.e(TAG, "check(" + from + "): " + e); }
         try {
             Wanted.patch(ctx, STATE, "from", from, "frp", frp ? "1" : "0", "sshd", sshd ? "1" : "0",
-                "job", jobScheduled(ctx) ? "1" : "0", "alarm", alarmScheduled(ctx) ? "1" : "0",
+                "job", jobScheduled(ctx) ? "1" : "0", "netjob", netJobScheduled(ctx) ? "1" : "0",
+                "alarm", alarmScheduled(ctx) ? "1" : "0",
                 "doze", ignoringDoze(ctx) ? "1" : "0", "bucket", String.valueOf(bucket(ctx)));
         } catch (Exception e) { Log.e(TAG, "state: " + e); }
         Log.i(TAG, "check [" + from + "] " + diag(ctx));
@@ -88,7 +93,7 @@ public class Guard {
         try { WatchdogReceiver.cancelAlarm(ctx); } catch (Exception e) { Log.e(TAG, "cancel alarm: " + e); }
         try {
             JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            if (js != null) js.cancel(JOB_ID);
+            if (js != null) { js.cancel(JOB_ID); js.cancel(JOB_ID_NET); }
         } catch (Exception e) { Log.e(TAG, "cancel job: " + e); }
     }
 
@@ -104,12 +109,31 @@ public class Guard {
             int r = js.schedule(ji);
             Log.i(TAG, "job #" + JOB_ID + " → " + (r == JobScheduler.RESULT_SUCCESS ? "поставлена" : "ОТКАЗ(" + r + ")"));
         } catch (Exception e) { Log.e(TAG, "scheduleJob: " + e); }
+        scheduleNetJob(ctx);
     }
 
-    public static boolean jobScheduled(Context ctx) {
+    /** Разовая джоба «когда будет сеть»: будит нас после обрыва и после перезагрузки. */
+    public static void scheduleNetJob(Context ctx) {
         try {
             JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            return js != null && contains(js.getAllPendingJobs(), JOB_ID);
+            if (js == null) return;
+            if (contains(js.getAllPendingJobs(), JOB_ID_NET)) return;
+            JobInfo ji = new JobInfo.Builder(JOB_ID_NET, new ComponentName(ctx, GuardJobService.class))
+                .setPersisted(true)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build();
+            int r = js.schedule(ji);
+            Log.i(TAG, "job #" + JOB_ID_NET + " (по сети) → " + (r == JobScheduler.RESULT_SUCCESS ? "поставлена" : "ОТКАЗ(" + r + ")"));
+        } catch (Exception e) { Log.e(TAG, "scheduleNetJob: " + e); }
+    }
+
+    public static boolean jobScheduled(Context ctx) { return jobPresent(ctx, JOB_ID); }
+    public static boolean netJobScheduled(Context ctx) { return jobPresent(ctx, JOB_ID_NET); }
+
+    private static boolean jobPresent(Context ctx, int id) {
+        try {
+            JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            return js != null && contains(js.getAllPendingJobs(), id);
         } catch (Exception e) { return false; }
     }
 
@@ -167,6 +191,7 @@ public class Guard {
         StringBuilder sb = new StringBuilder();
         sb.append("хочу: frp=").append(Wanted.frp(ctx) ? 1 : 0).append(" sshd=").append(Wanted.sshd(ctx) ? 1 : 0);
         sb.append(" | страж: job=").append(jobScheduled(ctx) ? "есть" : "НЕТ")
+          .append(" netjob=").append(netJobScheduled(ctx) ? "есть" : "нет")
           .append(" alarm=").append(alarmScheduled(ctx) ? "есть" : "НЕТ");
         sb.append(" | doze=").append(ignoringDoze(ctx) ? "игнорим" : "НЕ в списке")
           .append(" bucket=").append(bucketName(bucket(ctx)));
@@ -207,6 +232,11 @@ public class Guard {
      * и periodic-интервала; остальное видно по строке diag() в логе.
      */
     public static String jobReason(JobParameters p) {
-        try { return "job #" + p.getJobId(); } catch (Exception e) { return "job"; }
+        try {
+            int id = p.getJobId();
+            if (id == JOB_ID_NET) return "job#4712 как появилась сеть";
+            if (id == JOB_ID) return "job#4711 по расписанию";
+            return "job#" + id;
+        } catch (Exception e) { return "job"; }
     }
 }
