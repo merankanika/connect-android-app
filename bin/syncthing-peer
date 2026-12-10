@@ -182,9 +182,9 @@ case "$cmd" in
     DEV=${DEV%,}
     j='{"id":"'"$FID"'","label":"'"$(json_escape "$FID")"'","path":"'"$(json_escape "$PATH_")"'","type":"'"$TYPE"'","ignoreDelete":'"$IG"',"devices":['"$DEV"']}'
     echo "создаю папку $FID -> $PATH_ (type=$TYPE, ignoreDelete=$IG)"
-    [ "$TYPE" = sendreceive ] && echo "  напомину: sendreceive принимает изменения с обеих сторон, то есть"
-    [ "$TYPE" = sendreceive ] && echo "  удаление файла на компьютере удалит его и здесь. Для пакетов с"
-    [ "$TYPE" = sendreceive ] && echo "  телефона обычно хотят receiveonly (телефон только принимает)."
+    [ "$TYPE" = sendreceive ] && echo "  напомину: sendreceive - двусторонний режим, удаления тоже ездят"
+    [ "$TYPE" = sendreceive ] && echo "  в обе стороны. Это то, что нужно для синхронизации; просто держи"
+    [ "$TYPE" = sendreceive ] && echo "  в голове, что пустая папка на другой стороне сотрёт содержимое здесь."
     say "$(api POST /rest/config/folders "$j")"
     summary
     ;;
