@@ -508,7 +508,7 @@ stderr на нулевой `syncthing`/`web`/`curl`.
 именно в неё и сбросил имя на `localhost`: Syncthing пересоздал запись с заводским именем.
 Исправлено в `3c9ead3`: `drop` без аргумента ничего не удаляет, собственный ID требует `--force`,
 появилась команда `name`, а `folder` отказывается расшаривать `$CONNECT_CONF`/`$ST_CONF`/склад —
-расшаренныйSyncthing зеркалит удаления и снёс бы `config.xml`, `key.pem` и `store/`.
+расшарённая папка: Syncthing зеркалит удаления и снёс бы `config.xml`, `key.pem` и `store/`.
 
 `syncthing-status` и `connect-backup` исправлены по живым следам: `bin/tr` из PATH
 (заглушка busybox) ломал разбор JSON и печатал `vi: inaccessible or not found`, PATH
