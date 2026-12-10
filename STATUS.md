@@ -501,10 +501,20 @@ stderr на нулевой `syncthing`/`web`/`curl`.
 Автозапуск в итоге оказался рабочим: после установки нормальных скриптов `startup.log`
 показал `[watchdog] 01-syncthing.sh` → `started, pid …` → строку GUI, то есть раннер
 впервые высказался, и MIUI ни при чём — молчание было от пустого файла. Попутно
+Файлов в бутстрапе теперь 13 (добавились `syncthing-id` и `syncthing-peer`).
+
+Отдельно — про имя устройства. Та самая верхняя `<device>` с собственным ID несёт и имя, которое
+пишешь в панели. `bin/syncthing-peer drop` без аргумента по старому невезучему умолчанию целился
+именно в неё и сбросил имя на `localhost`: Syncthing пересоздал запись с заводским именем.
+Исправлено в `3c9ead3`: `drop` без аргумента ничего не удаляет, собственный ID требует `--force`,
+появилась команда `name`, а `folder` отказывается расшаривать `$CONNECT_CONF`/`$ST_CONF`/склад —
+расшаренныйSyncthing зеркалит удаления и снёс бы `config.xml`, `key.pem` и `store/`.
+
 `syncthing-status` и `connect-backup` исправлены по живым следам: `bin/tr` из PATH
 (заглушка busybox) ломал разбор JSON и печатал `vi: inaccessible or not found`, PATH
-теперь `/system/bin:/system/xbin:$PATH:$CONNECT_BIN`; собственный myID в config.xml не
-хранится, так что ID берётся из `/rest/system/status` (с apikey из конфига), а по
+теперь `/system/bin:/system/xbin:$PATH:$CONNECT_BIN`; собственный ID в v2 лежит в config.xml
+(верхняя `<device>` с именем устройства), поэтому статус берёт ID из
+`/rest/system/status` (с apikey из конфига), а не доверяет разбору XML, а по
 каталогам сравнивается отпечаток `cert.pem`; `awk` в отчёте склада убран (его в Android
 нет) и нулевые файлы в склад больше не копируются.
 
