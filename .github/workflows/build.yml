@@ -85,6 +85,18 @@ jobs:
           zip unsigned.apk lib/arm64-v8a/*.so lib/armeabi-v7a/*.so
           cd ..
 
+      - name: Bundle Android-native curl (pinned release + SHA-256)
+        run: |
+          set -e
+          curl -fL "https://github.com/vvb2060/curl-android/releases/download/v8.18.0/tool-release.apk.xz" -o /tmp/curl-android.apk.xz
+          echo "0aa32165eb4a9cb8a56e13053cd3bc80cccb0c761b4daf9688c3e3667522bb4b  /tmp/curl-android.apk.xz" | sha256sum -c -
+          xz -dc /tmp/curl-android.apk.xz > /tmp/curl-android.apk
+          mkdir -p build/assets/bin
+          unzip -p /tmp/curl-android.apk lib/arm64-v8a/libcurl.so > build/assets/bin/curl
+          test -s build/assets/bin/curl
+          chmod 755 build/assets/bin/curl
+          (cd build && zip -q unsigned.apk assets/bin/curl)
+          rm -f /tmp/curl-android.apk.xz /tmp/curl-android.apk
       - name: Zipalign and sign
         run: |
           set -e

@@ -24,7 +24,9 @@ ST_LOGDIR=${ST_LOGDIR:-$ST_DATA/logs}
 # curl и apikey: в bin/curl может лежать нулевой файл (классика этой платформы), поэтому
 # проверяем размер, а не только -x; и пробуем системный как запасной.
 if [ -z "$CURLPATH" ]; then
-  if [ -s "$CONNECT_BIN/curl" ] && ! sed -n '1p' "$CONNECT_BIN/curl" 2>/dev/null | grep -q 'git-lfs.github.com'; then
+  if [ -s "$CONNECT_BIN/curl-android" ]; then
+    CURLPATH="$CONNECT_BIN/curl-android"               # Android DNS + системные CA
+  elif [ -s "$CONNECT_BIN/curl" ] && ! sed -n '1p' "$CONNECT_BIN/curl" 2>/dev/null | grep -q 'git-lfs.github.com'; then
     CURLPATH="$CONNECT_BIN/curl"                       # git-овский LFS-указатель выглядит как файл, но им не является
   else
     command -v curl >/dev/null 2>&1 && CURLPATH=$(command -v curl)

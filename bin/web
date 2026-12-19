@@ -15,7 +15,7 @@
 #   4) прямой запуск — вдруг резолвер всё-таки есть (LADB, rooted, другой Android).
 _e="$(dirname "$0")/connect-env.sh"; [ -f "$_e" ] || { echo "нет $_e"; exit 1; }; . "$_e"
 
-CURL=${CURL:-$CONNECT_BIN/curl}
+CURL=${CURL:-${CURLPATH:-$CONNECT_BIN/curl}}
 [ -x "$CURL" ] || { echo "нет $CURL — положить бинарник curl в bin/"; exit 1; }
 
 confval() { sed -n "s/^$1=//p" "$CONNECT_CONF/socks5.conf" 2>/dev/null | head -1 | sed 's/[[:space:]]//g'; }
@@ -52,7 +52,7 @@ case "${WEB_VIA:-auto}" in
   socks)  cands="socks" ;;
   doh)    cands="doh" ;;
   table)  cands="table" ;;
-  auto)   cands="socks doh table direct" ;;
+  auto)   cands="direct socks doh table" ;;
   *)      echo "WEB_VIA бывает auto|socks|doh|table|direct"; exit 1 ;;
 esac
 
